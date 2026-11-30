@@ -102,6 +102,7 @@
               <option value="source1">YCDN</option>
               <option value="source2">CCDN</option>
               <option value="eo">EO</option>
+              <option value="esa">ESA</option>
             </select>
           </div>
           <div>
@@ -143,7 +144,7 @@
         <div>
           <label class="block text-xs font-medium text-slate-600 mb-1">
             API Key
-            <span class="text-slate-400 font-normal">（编辑时留空表示保留原值；EO 填 SecretKey）</span>
+            <span class="text-slate-400 font-normal">（编辑时留空表示保留原值；EO 填 SecretKey；ESA 填 AccessKey Secret）</span>
           </label>
           <input name="api_key" placeholder="ApiKey_xxxxxxxx" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono" />
           <div class="text-xs text-slate-400 mt-1" id="api-key-hint"></div>
@@ -160,9 +161,9 @@
 
         <div>
           <label class="block text-xs font-medium text-slate-600 mb-1">
-            API 用户名 <span class="text-slate-400 font-normal">（CCDN 账号名 / EO SecretId，均必填）</span>
+            API 用户名 <span class="text-slate-400 font-normal">（CCDN 账号名 / EO SecretId / ESA AccessKey ID，均必填）</span>
           </label>
-          <input name="api_user" placeholder="例如 you@example.com 或 SecretId" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono" />
+          <input name="api_user" placeholder="例如 you@example.com、SecretId 或 AccessKey ID" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono" />
         </div>
 
         <div id="row-api-user2" class="hidden">
@@ -175,16 +176,16 @@
 
         <div id="row-zone-ids" class="hidden">
           <label class="block text-xs font-medium text-slate-600 mb-1">
-            Zone IDs <span class="text-slate-400 font-normal">（仅 EO 使用，多个逗号/空格分隔；留空默认 *，查询账号下全部站点）
-            </span>
+            <span data-provider-only="eo">Zone IDs <span class="text-slate-400 font-normal">（仅 EO 使用，多个逗号/空格分隔；留空默认 *，查询账号下全部站点）</span></span>
+            <span data-provider-only="esa">站点 ID / 站点名 <span class="text-slate-400 font-normal">（ESA 使用，多个逗号/空格分隔；纯数字按站点 ID，否则按站点名精确匹配；留空则查询账号下全部站点）</span></span>
           </label>
           <input name="zone_ids" placeholder="zone-2smdfso9dr58, zone-30hqppzribht 或 *" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono" />
         </div>
 
         <div id="row-eo-tag" class="hidden">
           <label class="block text-xs font-medium text-slate-600 mb-1">
-            EO 资源标签
-            <span class="text-slate-400 font-normal">（可选；填入后同步时会先按标签解析绑定的站点列表，再查询计费数据。<b>标签优先级高于 Zone IDs</b>）</span>
+            <span data-provider-only="eo">EO 资源标签</span><span data-provider-only="esa">ESA 站点标签</span>
+            <span class="text-slate-400 font-normal">（可选；填入后同步时会先按标签解析绑定的站点列表，再查询计费数据。<b>标签优先级高于站点/Zone IDs</b>）</span>
           </label>
           <div class="grid grid-cols-2 gap-3">
             <div>
@@ -206,7 +207,7 @@
 
         <div>
           <label class="block text-xs font-medium text-slate-600 mb-1">
-            API 基础地址 <span class="text-slate-400 font-normal">（可选，留空使用默认）</span>
+            API 基础地址 <span class="text-slate-400 font-normal">（可选，留空使用默认；ESA 国际站填 esa.ap-southeast-1.aliyuncs.com，仅接受 esa.*.aliyuncs.com）</span>
           </label>
           <input name="api_base_url" placeholder="https://..." class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono" />
         </div>

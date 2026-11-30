@@ -663,6 +663,49 @@ router.post('/customers/:id/eo/resolve-tag', async (req, res) => {
 });
 
 // =====================================================
+// ESA tag -> site-ids preview
+//
+// Same contract as the EO endpoint above, but resolves the tag through
+// Alibaba Cloud ESA ListSites(TagFilter). Response `preview` items are
+// "siteName(siteId)" strings.
+// =====================================================
+router.post('/customers/:id/esa/resolve-tag', async (req, res) => {
+  const id = num(req.params.id);
+  const c  = db.prepare(`SELECT * FROM customers WHERE id = ?`).get(id);
+  if (!c) return fail(res, 404, 'customer not found');
+  if ((c.provider || 'source1') !== 'esa') {
+    return fail(res, 400, 'customer provider is not ESA');
+  }
+  if (!c.api_key || !c.api_user) {
+    return fail(res, 400, 'customer api_user (AccessKey ID) + api_key (AccessKey Secret) are required');
+  }
+  const tagKey   = (req.body?.tag_key   ?? c.tag_key   ?? '').toString().trim();
+  const tagValue = (req.body?.tag_value ?? c.tag_value ?? '').toString().trim();
+  if (!tagKey || !tagValue) {
+    return fail(res, 400, 'tag_key and tag_value are both required');
+  }
+  try {
+    const { resolveSitesByTag } = require('../services/providers/esa');
+    const sites = await resolveSitesByTag({
+      apiKey:   c.api_key,
+      apiUser:  c.api_user,
+      baseUrl:  c.api_base_url || undefined,
+      tagKey,
+      tagValue,
+    });
+    ok(res, {
+      tag_key:    tagKey,
+      tag_value:  tagValue,
+      zone_count: sites.length,
+      preview:    sites.slice(0, 50).map(s => `${s.siteName}(${s.siteId})`),
+      truncated:  sites.length > 50,
+    });
+  } catch (e) {
+    fail(res, 500, e.message);
+  }
+});
+
+// =====================================================
 // Monthly minimum-traffic commitment settlement (all scenes)
 //
 //   Two scheduled runs per month (see src/server.js cron):

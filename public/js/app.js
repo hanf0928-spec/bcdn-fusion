@@ -93,6 +93,7 @@ const PROVIDER_LABEL = {
   source1: 'YCDN',
   source2: 'CCDN',
   eo:      'EO',
+  esa:     'ESA',
 };
 
 const SCENE_LABEL = {
@@ -966,11 +967,22 @@ function syncProviderFieldsVisibility() {
   if (!form) return;
   const provider = form.provider && form.provider.value;
   const isEO   = provider === 'eo';
+  const isEsa  = provider === 'esa';
   const isCcdn = provider === 'source2';
+  // EO and ESA share the site-scope rows (zone_ids + single resource tag).
+  const hasScope = isEO || isEsa;
   const rowZone = document.getElementById('row-zone-ids');
-  if (rowZone) rowZone.classList.toggle('hidden', !isEO);
+  if (rowZone) rowZone.classList.toggle('hidden', !hasScope);
   const rowTag  = document.getElementById('row-eo-tag');
-  if (rowTag)  rowTag.classList.toggle('hidden', !isEO);
+  if (rowTag)  rowTag.classList.toggle('hidden', !hasScope);
+  form.querySelectorAll('[data-provider-only]').forEach(el => {
+    el.classList.toggle('hidden', el.getAttribute('data-provider-only') !== provider);
+  });
+  if (form.zone_ids) {
+    form.zone_ids.placeholder = isEsa
+      ? '1150376036xxxxx, example.com（留空 = 账号下全部站点）'
+      : 'zone-2smdfso9dr58, zone-30hqppzribht 或 *';
+  }
   // Secondary API key/user are CCDN-only capabilities. Hide the rows for
   // other providers so operators don't accidentally fill them (the backend
   // would store them, but sync wouldn't consume them).
@@ -997,9 +1009,11 @@ if (_btnResolveTag) {
     if (!form) return;
     const id = form.id && form.id.value;
     if (!id) {
-      if (hint) hint.textContent = '请先保存客户（需要调用腾讯云需要 SecretId/Key）';
+      if (hint) hint.textContent = '请先保存客户（需要使用已保存的云厂商 API 密钥）';
       return;
     }
+    const provider = form.provider && form.provider.value;
+    if (provider !== 'eo' && provider !== 'esa') return;
     const tk = (form.tag_key   && form.tag_key.value   || '').trim();
     const tv = (form.tag_value && form.tag_value.value || '').trim();
     if (!tk || !tv) {
@@ -1009,15 +1023,15 @@ if (_btnResolveTag) {
     if (hint) hint.textContent = '解析中…';
     _btnResolveTag.disabled = true;
     try {
-      const r = await API.post(`/api/customers/${id}/eo/resolve-tag`, { tag_key: tk, tag_value: tv });
+      const r = await API.post(`/api/customers/${id}/${provider}/resolve-tag`, { tag_key: tk, tag_value: tv });
       const preview = (r.preview || []).join(', ');
       const trunc   = r.truncated ? '（仅显示前 50 个）' : '';
       if (hint) {
-        hint.innerHTML = `命中 <b>${r.zone_count}</b> 个站点${trunc}` +
-          (preview ? `<div class="mt-1 text-slate-400 font-mono text-[11px] break-all">${preview}</div>` : '');
+        hint.innerHTML = `命中 <b>${fmt.esc(r.zone_count)}</b> 个站点${trunc}` +
+          (preview ? `<div class="mt-1 text-slate-400 font-mono text-[11px] break-all">${fmt.esc(preview)}</div>` : '');
       }
     } catch (e) {
-      if (hint) hint.innerHTML = `<span class="text-rose-500">解析失败：${(e && e.message) || e}</span>`;
+      if (hint) hint.innerHTML = `<span class="text-rose-500">解析失败：${fmt.esc((e && e.message) || e)}</span>`;
     } finally {
       _btnResolveTag.disabled = false;
     }
@@ -1072,12 +1086,12 @@ document.getElementById('form-customer').addEventListener('submit', async (e) =>
     min_commit_gb: Math.max(0, (parseFloat((f.min_commit_tb && f.min_commit_tb.value) || '0') || 0) * GB_PER_TB),
     min_commit_start_month: (f.min_commit_start_month && f.min_commit_start_month.value) || null,
   };
-  // EO uses Zone IDs; only send for that provider so we don't accidentally
-  // overwrite the field on other providers.
-  if (f.provider.value === 'eo') {
+  // EO / ESA use site scoping (zone_ids + tag); only send for those
+  // providers so we don't accidentally overwrite the field on others.
+  if (f.provider.value === 'eo' || f.provider.value === 'esa') {
     const raw = (f.zone_ids && f.zone_ids.value || '').trim();
     payload.zone_ids = raw ? raw.split(/[,\s]+/).filter(Boolean) : [];
-    // Single EO resource tag (key=value). Empty => null (clear).
+    // Single resource tag (key=value). Empty => null (clear).
     const tk = (f.tag_key   && f.tag_key.value   || '').trim();
     const tv = (f.tag_value && f.tag_value.value || '').trim();
     payload.tag_key   = tk || null;

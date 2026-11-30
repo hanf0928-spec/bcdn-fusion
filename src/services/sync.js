@@ -4,8 +4,8 @@
  * Sync service — pull daily traffic for a customer from its upstream
  * provider, then upsert into `usage_records`.
  *
- * Each customer carries a `provider` ('source1' | 'source2') and an
- * `api_key`. We dispatch to the matching driver under ./providers/.
+ * Each customer carries a `provider` ('source1' | 'source2' | 'eo' | 'esa')
+ * and an `api_key`. We dispatch to the matching driver under ./providers/.
  */
 
 const db = require('../db');
@@ -13,11 +13,13 @@ const stats = require('./stats');
 const source1 = require('./providers/source1');
 const source2 = require('./providers/source2');
 const eo      = require('./providers/eo');
+const esa     = require('./providers/esa');
 
 const PROVIDERS = {
   source1,
   source2,
   eo,
+  esa,
 };
 
 /** Best-effort parse of `customers.zone_ids` (TEXT, JSON-encoded array). */
@@ -177,6 +179,8 @@ async function syncCustomer(customer, opts = {}) {
           apiUser: creds[i].apiUser,
           baseUrl: customer.api_base_url || undefined,
           zoneIds: parseZoneIds(customer.zone_ids),
+          tagKey:   customer.tag_key   || undefined,
+          tagValue: customer.tag_value || undefined,
         });
         partialCounts.push(Number(n) || 0);
       } catch (e) {
@@ -384,6 +388,19 @@ async function syncCustomer(customer, opts = {}) {
   // "客户=604" over-bill (164 GB of other customers' traffic merged in).
   if (customer.provider === 'eo' && rows && rows.__eo_wildcard) {
     suffixBits.push('⚠️ EO ZoneIds=["*"] fallback — configure tag or zone_ids!');
+  }
+  // ESA diagnostics (set by esa.js): account-level fallback, sampled
+  // analytics data, and per-window partial failures.
+  if (customer.provider === 'esa' && rows) {
+    if (rows.__esa_wildcard) {
+      suffixBits.push('⚠️ ESA account-level fallback — configure tag or site ids!');
+    }
+    if (rows.__esa_sampling !== undefined) {
+      suffixBits.push(`⚠️ ESA data sampled (min SamplingRate=${rows.__esa_sampling}%)`);
+    }
+    if (Array.isArray(rows.__esa_errors) && rows.__esa_errors.length) {
+      suffixBits.push(`ESA partial errors(${rows.__esa_errors.length}): ${rows.__esa_errors.slice(0, 3).join(' | ')}`);
+    }
   }
   if (isFull) {
     suffixBits.push(`full-reset: cleared ${resetDeleted} rows, restamped ${recomputed ? recomputed.rows : 0} rows @current config`);

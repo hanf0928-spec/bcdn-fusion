@@ -21,6 +21,10 @@ get **Telegram group alerts** when balance drops below threshold.
     HMAC-SHA1 signed Basic auth (needs **username + apiKey**);
     docs in [`data/md/CDN1.pdf`](data/md/CDN1.pdf)
   - `eo` — Tencent Cloud EdgeOne
+  - `esa` — Alibaba Cloud ESA 边缘安全加速 (API 2024-09-10, official SDK
+    `@alicloud/esa20240910`); AccessKey ID → `api_user`, AccessKey Secret →
+    `api_key`; scoped by site tag / site ids, traffic from
+    `DescribeSiteTimeSeriesData`, domain count from `ListRecords`
 - **Top tab bar UI** — `Overview` (totals across all customers) plus one
   tab per customer, each with its own page (sub-tabs: Overview / Usage /
   Recharges / Alerts).
@@ -223,7 +227,8 @@ curl -X POST http://localhost:3000/api/customers/1/sync \
     │       ├── http.js        # tiny HTTPS helper
     │       ├── source1.js     # /api/v1.0/domain/domain-statistics
     │       ├── source2.js     # CDNetworks usage2
-    │       └── eo.js          # Tencent Cloud EdgeOne
+    │       ├── eo.js          # Tencent Cloud EdgeOne
+    │       └── esa.js         # Alibaba Cloud ESA
     └── scripts/
         ├── init-db.js
         └── seed.js            # demo customers (with the user's API keys)
