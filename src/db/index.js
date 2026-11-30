@@ -234,6 +234,24 @@ function init() {
       value       TEXT,
       updated_at  TEXT NOT NULL DEFAULT (datetime('now','localtime'))
     );
+
+    -- ===========================
+    -- Platform-level (provider) monthly plan fee cost (套餐月费成本).
+    --
+    --   plan_monthly_fee : USDT / month paid to the upstream platform.
+    --   plan_start_month : first month (YYYY-MM) the fee is incurred.
+    --
+    -- Each month the fee is split evenly across the provider's customers
+    -- active in that month and added to their resource cost (see
+    -- stats.js → buildPlanCostAlloc).
+    -- ===========================
+    CREATE TABLE IF NOT EXISTS provider_plan_fees (
+      provider          TEXT PRIMARY KEY,
+      plan_monthly_fee  REAL NOT NULL DEFAULT 0,
+      plan_start_month  TEXT,
+      remark            TEXT,
+      updated_at        TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    );
   `);
 
   // -------- lightweight migrations for older DBs --------
@@ -343,13 +361,23 @@ function init() {
   ensureColumn('customers', 'terminate_balance', `REAL NOT NULL DEFAULT 0`);
   ensureColumn('customers', 'terminate_remark',  `TEXT`);
 
+  // Customer monthly plan fee revenue (套餐月费收入), USDT / month. Charged
+  // in full for every month from plan_fee_start_month (YYYY-MM) through the
+  // current month (or the termination month). 0 disables it.
+  ensureColumn('customers', 'plan_monthly_fee',     `REAL NOT NULL DEFAULT 0`);
+  ensureColumn('customers', 'plan_fee_start_month', `TEXT`);
+
   // Make sure every (provider, scene) combo has a cost row (zeros until configured).
   const seedSceneCost = db.prepare(`
     INSERT OR IGNORE INTO scene_costs (provider, scene, platform_cost_ratio, traffic_unit_price, request_unit_price, domain_unit_price)
     VALUES (?, ?, 0, 0, 0, 0)
   `);
+  const seedProviderCost = db.prepare(`
+    INSERT OR IGNORE INTO provider_plan_fees (provider, plan_monthly_fee) VALUES (?, 0)
+  `);
   for (const p of ['source1', 'source2', 'eo', 'esa']) {
     for (const s of ['download', 'vod', 'cn2']) seedSceneCost.run(p, s);
+    seedProviderCost.run(p);
   }
 }
 

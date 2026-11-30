@@ -554,13 +554,13 @@ async function renderCustomerPage(el, id) {
           <div class="stat-foot">USDT / TB · 请求 ${fmt.pricePerWan(c.unit_price_request)} /万次 · 域名 ${fmt.money(c.unit_price_domain)} /个</div></div>
         <div class="stat-card"><div class="stat-label">累计营收</div>
           <div class="stat-value num">$ ${fmt.money(c.total_revenue ?? c.total_usage)} <span class="text-base text-slate-400">USDT</span></div>
-          <div class="stat-foot">三项合计：流量 + 请求 + 域名</div></div>
+          <div class="stat-foot">三项合计：流量 + 请求 + 域名${Number(c.total_plan_revenue || 0) > 0 ? ` · 含套餐月费 ${fmt.money(c.total_plan_revenue)}` : ''}</div></div>
         <div class="stat-card"><div class="stat-label">累计平台成本</div>
           <div class="stat-value num">$ ${fmt.money(c.total_platform_cost)} <span class="text-base text-slate-400">USDT</span></div>
           <div class="stat-foot">占营收 ${(Number(c.platform_cost_ratio || 0) * 100).toFixed(2)}%</div></div>
         <div class="stat-card"><div class="stat-label">累计资源成本</div>
           <div class="stat-value num">$ ${fmt.money(c.total_resource_cost)} <span class="text-base text-slate-400">USDT</span></div>
-          <div class="stat-foot">流量 ${fmt.money(c.total_traffic_fee)} · 请求 ${fmt.money(c.total_request_fee)} · 域名 ${fmt.money(c.total_domain_fee)}</div></div>
+          <div class="stat-foot">流量 ${fmt.money(c.total_traffic_fee)} · 请求 ${fmt.money(c.total_request_fee)} · 域名 ${fmt.money(c.total_domain_fee)}${Number(c.total_plan_cost || 0) > 0 ? ` · 套餐分摊 ${fmt.money(c.total_plan_cost)}` : ''}</div></div>
         <div class="stat-card"><div class="stat-label">累计毛利</div>
           <div class="stat-value num ${Number(c.total_gross_profit) >= 0 ? 'text-emerald-600' : 'text-rose-600'}">$ ${fmt.money(c.total_gross_profit)} <span class="text-base text-slate-400">USDT</span></div>
           <div class="stat-foot">${Number(c.total_revenue ?? 0) > 0 ? `毛利率 ${(Number(c.total_gross_profit) / Number(c.total_revenue) * 100).toFixed(1)}%` : '—'}</div></div>
@@ -635,6 +635,11 @@ function renderDetailOverview(el) {
               ? `${fmt.traffic(c.min_commit_gb)} TB <span class="text-[10px] text-slate-400">/月 · ${c.min_commit_start_month ? `自 ${fmt.esc(c.min_commit_start_month)} 起` : '不限起始月'}</span>`
               : '<span class="text-slate-400">未启用</span>'
           }</dd></div>
+          <div class="flex justify-between"><dt class="text-slate-500">套餐月费</dt><dd class="num text-right">${
+            Number(c.plan_monthly_fee || 0) > 0
+              ? `$ ${fmt.money(c.plan_monthly_fee)} <span class="text-[10px] text-slate-400">/月 · 自 ${fmt.esc(c.plan_fee_start_month || '—')} 起</span>`
+              : '<span class="text-slate-400">未启用</span>'
+          }</dd></div>
           <div class="flex justify-between"><dt class="text-slate-500">TG chat_id</dt><dd class="font-mono text-xs">${fmt.esc(c.tg_chat_id || '（使用全局）')}</dd></div>
           <div class="pt-2 border-t border-slate-100"><dt class="text-slate-500 mb-1">备注</dt><dd class="text-slate-700 whitespace-pre-wrap">${fmt.esc(c.remark || '—')}</dd></div>
         </dl>
@@ -651,6 +656,7 @@ function renderDetailOverview(el) {
               <th class="text-right px-4 py-2">域名数<small class="text-slate-400">（本月峰值）</small></th>
               <th class="text-right px-4 py-2">域名费</th>
               <th class="text-right px-4 py-2">保底计费</th>
+              <th class="text-right px-4 py-2">套餐月费</th>
               <th class="text-right px-4 py-2">营收（USDT）</th>
               <th class="text-right px-4 py-2">平台成本</th>
               <th class="text-right px-4 py-2">资源成本</th>
@@ -683,12 +689,13 @@ function renderDetailOverview(el) {
               <td class="px-4 py-2 text-right num" title="本月域名数峰值（MAX(domain_count)）">${Number(m.domain_count ?? 0).toFixed(0)}</td>
               <td class="px-4 py-2 text-right num text-slate-500" title="域名费 = 域名数峰值 × 域名单价">$ ${fmt.money(m.domain_revenue_fee ?? 0)}</td>
               <td class="px-4 py-2 text-right num text-slate-600">${mcCell}</td>
+              <td class="px-4 py-2 text-right num text-slate-600" title="套餐月费收入">${Number(m.plan_revenue || 0) > 0 ? `$ ${fmt.money(m.plan_revenue)}` : '<span class="text-slate-300">—</span>'}</td>
               <td class="px-4 py-2 text-right num">$ ${fmt.money(m.revenue ?? m.amount)}</td>
               <td class="px-4 py-2 text-right num text-slate-500">$ ${fmt.money(m.platform_cost)}</td>
-              <td class="px-4 py-2 text-right num text-slate-500">$ ${fmt.money(m.resource_cost)}</td>
+              <td class="px-4 py-2 text-right num text-slate-500"${Number(m.plan_cost || 0) > 0 ? ` title="含平台套餐月费分摊 $ ${fmt.money(m.plan_cost)}"` : ''}>$ ${fmt.money(m.resource_cost)}</td>
               <td class="px-4 py-2 text-right num font-semibold ${profit >= 0 ? 'text-emerald-700' : 'text-rose-600'}">$ ${fmt.money(profit)}</td>
             </tr>`;
-          }).join('') || `<tr><td colspan="10" class="text-center text-slate-400 py-6">暂无用量记录</td></tr>`}
+          }).join('') || `<tr><td colspan="11" class="text-center text-slate-400 py-6">暂无用量记录</td></tr>`}
         </tbody>
       </table>
     </div>
@@ -941,6 +948,12 @@ function openCustomerModal(id) {
       if (form.min_commit_start_month) {
         form.min_commit_start_month.value = c.min_commit_start_month || '';
       }
+      if (form.plan_monthly_fee) {
+        form.plan_monthly_fee.value = Number(c.plan_monthly_fee || 0);
+      }
+      if (form.plan_fee_start_month) {
+        form.plan_fee_start_month.value = c.plan_fee_start_month || '';
+      }
       form.tg_chat_id.value   = c.tg_chat_id || '';
       form.remark.value       = c.remark || '';
       document.getElementById('api-key-hint').textContent = c.has_api_key
@@ -1085,6 +1098,9 @@ document.getElementById('form-customer').addEventListener('submit', async (e) =>
     // Monthly min-commit (any scene). UI edits TB, backend stores GB.
     min_commit_gb: Math.max(0, (parseFloat((f.min_commit_tb && f.min_commit_tb.value) || '0') || 0) * GB_PER_TB),
     min_commit_start_month: (f.min_commit_start_month && f.min_commit_start_month.value) || null,
+    // Monthly plan fee revenue (套餐月费收入), USDT / month.
+    plan_monthly_fee: Math.max(0, parseFloat((f.plan_monthly_fee && f.plan_monthly_fee.value) || '0') || 0),
+    plan_fee_start_month: (f.plan_fee_start_month && f.plan_fee_start_month.value) || null,
   };
   // EO / ESA use site scoping (zone_ids + tag); only send for those
   // providers so we don't accidentally overwrite the field on others.
@@ -1574,9 +1590,12 @@ async function openProviderCostModal() {
   UI.openModal('modal-provider-costs');
   const body = document.getElementById('provider-costs-body');
   body.innerHTML = `<div class="text-center text-slate-400 py-10">加载中…</div>`;
-  let rows;
+  let rows, planRows = [];
   try {
-    rows = await API.get('/api/scene-costs?with_stats=1');
+    [rows, planRows] = await Promise.all([
+      API.get('/api/scene-costs?with_stats=1'),
+      API.get('/api/provider-costs'),
+    ]);
   } catch (e) {
     body.innerHTML = `<div class="text-center text-rose-600 py-10">加载失败：${fmt.esc(e.message)}</div>`;
     return;
@@ -1585,6 +1604,7 @@ async function openProviderCostModal() {
     body.innerHTML = `<div class="text-center text-slate-500 py-10">暂无可配置的成本组合。</div>`;
     return;
   }
+  const planByProvider = new Map((planRows || []).map(p => [p.provider, p]));
 
   // Group by provider, then render each (provider, scene) as a sub-card.
   const byProvider = new Map();
@@ -1592,6 +1612,36 @@ async function openProviderCostModal() {
     if (!byProvider.has(r.provider)) byProvider.set(r.provider, []);
     byProvider.get(r.provider).push(r);
   }
+
+  // Platform-level monthly plan fee (套餐月费成本), split evenly across the
+  // platform's active customers each month.
+  const planCard = (provider, scenes) => {
+    const p = planByProvider.get(provider) || {};
+    const fee = Number(p.plan_monthly_fee || 0).toFixed(2);
+    const allocated = scenes.reduce((s, r) => s + Number(r.total_plan_cost || 0), 0);
+    return `
+      <div class="border border-violet-200 bg-violet-50/40 rounded-lg p-3 mb-3" data-plan-provider="${fmt.esc(provider)}">
+        <div class="flex flex-wrap items-end gap-3">
+          <div class="w-48">
+            <label class="block text-xs font-medium text-slate-600 mb-1">套餐月费成本 <span class="text-slate-400 font-normal">USDT/月</span></label>
+            <input class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm num bg-white"
+                   name="plan_monthly_fee" type="number" step="0.01" min="0" value="${fee}" />
+          </div>
+          <div class="w-40">
+            <label class="block text-xs font-medium text-slate-600 mb-1">起始月份</label>
+            <input class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+                   name="plan_start_month" type="month" value="${fmt.esc(p.plan_start_month || '')}" />
+          </div>
+          <div class="flex-1 min-w-[10rem]">
+            <label class="block text-xs font-medium text-slate-600 mb-1">备注</label>
+            <input class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+                   name="plan_remark" value="${fmt.esc(p.remark || '')}" />
+          </div>
+          <div class="text-xs text-slate-500 pb-2">累计已分摊 <span class="num text-slate-700">$ ${fmt.money(allocated)}</span></div>
+        </div>
+        <div class="text-xs text-slate-400 mt-1.5">每月按该平台当月在服客户数平均分摊，计入客户资源成本；留空起始月份则从本月开始。</div>
+      </div>`;
+  };
 
   const sceneCard = (r) => {
     const provider = r.provider, scene = r.scene;
@@ -1674,6 +1724,7 @@ async function openProviderCostModal() {
             <div class="font-semibold text-slate-700">${fmt.esc(PROVIDER_LABEL[provider] || provider)}</div>
             <span class="badge badge-slate text-xs">${fmt.esc(provider)}</span>
           </div>
+          ${planCard(provider, scenes)}
           <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">${scenes.map(sceneCard).join('')}</div>
         </div>`).join('')}
       <div class="flex justify-end gap-2 pt-2">
@@ -1705,6 +1756,14 @@ async function openProviderCostModal() {
           // domain_unit_price stored USDT/域名, UI is the same unit.
           domain_unit_price:    Number.isFinite(dCnt)  ? dCnt                 : 0,
           remark,
+        });
+      }
+      for (const card of e.target.querySelectorAll('[data-plan-provider]')) {
+        const fee = parseFloat(card.querySelector('[name=plan_monthly_fee]').value || '0');
+        await API.put(`/api/provider-costs/${encodeURIComponent(card.dataset.planProvider)}`, {
+          plan_monthly_fee: Number.isFinite(fee) ? Math.max(0, fee) : 0,
+          plan_start_month: card.querySelector('[name=plan_start_month]').value || null,
+          remark:           card.querySelector('[name=plan_remark]').value.trim() || null,
         });
       }
       UI.closeModal('modal-provider-costs');

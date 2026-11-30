@@ -140,6 +140,8 @@ router.get('/customers/:id', (req, res) => {
     total_traffic_fee:    s.totalTrafficFee,
     total_request_fee:    s.totalRequestFee,
     total_domain_fee:     s.totalDomainFee,
+    total_plan_revenue:   s.totalPlanRevenue,   // 套餐月费收入
+    total_plan_cost:      s.totalPlanCost,      // 平台套餐月费分摊
     total_resource_cost:  s.totalResourceCost,
     total_gross_profit:   s.totalGrossProfit,
     balance:              s.balance,
@@ -161,13 +163,15 @@ router.post('/customers', (req, res) => {
     alert_threshold, tg_chat_id, status, scene,
     traffic_adjust_pct, traffic_adjust_delta_gb, traffic_adjust_anchor_month,
     min_commit_gb, min_commit_start_month,
+    plan_monthly_fee, plan_fee_start_month,
   } = req.body || {};
   if (!name || !String(name).trim()) return fail(res, 400, 'name is required');
 
-  let anchorMonthIn, commitStartIn;
+  let anchorMonthIn, commitStartIn, planStartIn;
   try {
     anchorMonthIn = normAnchorMonth(traffic_adjust_anchor_month);
     commitStartIn = normMonthField(min_commit_start_month, 'min_commit_start_month');
+    planStartIn   = normMonthField(plan_fee_start_month, 'plan_fee_start_month');
   } catch (e) { return fail(res, 400, e.message); }
 
   // Three-mode pricing. `unit_price_traffic` is the primary source of
@@ -180,6 +184,11 @@ router.post('/customers', (req, res) => {
   // Monthly min-commit (any scene). Negative values are clamped to 0.
   const minCommitGb = Math.max(0, num(min_commit_gb, 0));
 
+  // Monthly plan fee revenue (套餐月费收入). A positive fee without a start
+  // month starts from the current month.
+  const planFee = Math.max(0, num(plan_monthly_fee, 0));
+  const planStart = planStartIn || (planFee > 0 ? stats.nowYearMonth() : null);
+
   try {
     const r = db.prepare(`
       INSERT INTO customers
@@ -188,8 +197,9 @@ router.post('/customers', (req, res) => {
          unit_price, unit_price_traffic, unit_price_request, unit_price_domain,
          alert_threshold, tg_chat_id, status,
          traffic_adjust_pct, traffic_adjust_delta_gb, traffic_adjust_anchor_month,
-         min_commit_gb, min_commit_start_month)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         min_commit_gb, min_commit_start_month,
+         plan_monthly_fee, plan_fee_start_month)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       String(name).trim(),
       contact || null,
@@ -222,6 +232,8 @@ router.post('/customers', (req, res) => {
       anchorMonthIn === undefined ? null : anchorMonthIn,
       minCommitGb,
       commitStartIn === undefined ? null : commitStartIn,
+      planFee,
+      planStart,
     );
     const newId = Number(r.lastInsertRowid);
     // Start month in the past → bill the already-closed months now.
@@ -247,12 +259,14 @@ router.put('/customers/:id', (req, res) => {
     alert_threshold, tg_chat_id, status, scene,
     traffic_adjust_pct, traffic_adjust_delta_gb, traffic_adjust_anchor_month,
     min_commit_gb, min_commit_start_month,
+    plan_monthly_fee, plan_fee_start_month,
   } = req.body || {};
 
-  let anchorMonthIn, commitStartIn;
+  let anchorMonthIn, commitStartIn, planStartIn;
   try {
     anchorMonthIn = normAnchorMonth(traffic_adjust_anchor_month);
     commitStartIn = normMonthField(min_commit_start_month, 'min_commit_start_month');
+    planStartIn   = normMonthField(plan_fee_start_month, 'plan_fee_start_month');
   } catch (e) { return fail(res, 400, e.message); }
 
   // For api_key: if client sends `null`, clear; if undefined/empty string,
@@ -328,6 +342,16 @@ router.put('/customers/:id', (req, res) => {
     ? (c.min_commit_start_month || null)
     : commitStartIn;
 
+  // Monthly plan fee revenue (套餐月费收入): undefined keeps, frozen once
+  // terminated. A positive fee without a start month starts this month.
+  const nextPlanFee = (plan_monthly_fee === undefined || isTerminated)
+    ? Number(c.plan_monthly_fee || 0)
+    : Math.max(0, num(plan_monthly_fee, 0));
+  let nextPlanStart = (planStartIn === undefined || isTerminated)
+    ? (c.plan_fee_start_month || null)
+    : planStartIn;
+  if (nextPlanFee > 0 && !nextPlanStart) nextPlanStart = stats.nowYearMonth();
+
   db.prepare(`
     UPDATE customers SET
       name = ?,
@@ -355,6 +379,8 @@ router.put('/customers/:id', (req, res) => {
       traffic_adjust_anchor_month = ?,
       min_commit_gb = ?,
       min_commit_start_month = ?,
+      plan_monthly_fee = ?,
+      plan_fee_start_month = ?,
       updated_at = datetime('now','localtime')
     WHERE id = ?
   `).run(
@@ -388,6 +414,8 @@ router.put('/customers/:id', (req, res) => {
     nextAnchorMonth,
     nextMinCommitGb,
     nextCommitStart,
+    nextPlanFee,
+    nextPlanStart,
     id,
   );
   // If any of the three price knobs changed, recompute every usage_records
@@ -1209,6 +1237,37 @@ router.put('/scene-costs/:provider/:scene', (req, res) => {
     ok(res, row);
   } catch (e) {
     fail(res, 500, e.message);
+  }
+});
+
+// =====================================================
+// Platform-level monthly plan fee cost (套餐月费成本)
+// =====================================================
+
+const KNOWN_PROVIDERS = ['source1', 'source2', 'eo', 'esa'];
+
+router.get('/provider-costs', (req, res) => {
+  ok(res, stats.listProviderCosts());
+});
+
+// Body: { plan_monthly_fee: USDT/月, plan_start_month?: 'YYYY-MM' | null, remark? }
+router.put('/provider-costs/:provider', (req, res) => {
+  const provider = String(req.params.provider || '').trim();
+  if (!KNOWN_PROVIDERS.includes(provider)) return fail(res, 400, 'unknown provider');
+  const body = req.body || {};
+  let startIn;
+  try {
+    startIn = normMonthField(body.plan_start_month, 'plan_start_month');
+  } catch (e) { return fail(res, 400, e.message); }
+  try {
+    const row = stats.setProviderCost(provider, {
+      plan_monthly_fee: body.plan_monthly_fee === undefined ? undefined : num(body.plan_monthly_fee, 0),
+      plan_start_month: startIn,
+      remark: body.remark === undefined ? undefined : (body.remark ? String(body.remark).trim() : null),
+    });
+    ok(res, row);
+  } catch (e) {
+    fail(res, 400, e.message);
   }
 });
 

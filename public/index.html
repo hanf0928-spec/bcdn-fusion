@@ -142,6 +142,29 @@
         </div>
 
         <div>
+          <div class="grid grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">
+                套餐月费收入 <span class="text-slate-400 font-normal">USDT/月（0 = 不启用）</span>
+              </label>
+              <input name="plan_monthly_fee" type="number" step="0.01" min="0" value="0"
+                     placeholder="例如 100 = 每月收取 100 USDT"
+                     class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm num" />
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">
+                月费起始月份 <span class="text-slate-400 font-normal">（留空 = 从本月开始）</span>
+              </label>
+              <input name="plan_fee_start_month" type="month" placeholder="例如 2026-12"
+                     class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+            </div>
+          </div>
+          <div class="text-xs text-slate-400 mt-1">
+            自起始月份起每月按全额计入营收并从余额中扣除，客户清退后停止计收。
+          </div>
+        </div>
+
+        <div>
           <label class="block text-xs font-medium text-slate-600 mb-1">
             API Key
             <span class="text-slate-400 font-normal">（编辑时留空表示保留原值；EO 填 SecretKey；ESA 填 AccessKey Secret）</span>

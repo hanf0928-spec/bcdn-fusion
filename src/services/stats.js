@@ -76,6 +76,7 @@ function listSceneCosts(withStats = false) {
   // depends on each customer's own domain price.
   const perCust = db.prepare(`
     SELECT c.id, c.provider, c.scene, c.unit_price_domain,
+           c.plan_monthly_fee, c.plan_fee_start_month, c.created_at, c.status, c.terminated_at,
            COALESCE(SUM(u.traffic_gb),0)    AS traffic,
            COALESCE(SUM(u.request_count),0) AS requests,
            COALESCE(MAX(u.domain_count),0)  AS domains,
@@ -84,19 +85,21 @@ function listSceneCosts(withStats = false) {
     LEFT JOIN usage_records u ON u.customer_id = c.id
     GROUP BY c.id
   `).all();
+  const alloc = buildPlanCostAlloc();
 
+  const emptyAgg = () => ({ traffic: 0, requests: 0, domains: 0, amount: 0, domainRevenueFee: 0, planRevenue: 0, planCost: 0 });
   const aggMap = new Map();
   for (const r of perCust) {
     const key = `${r.provider}|${r.scene}`;
-    if (!aggMap.has(key)) {
-      aggMap.set(key, { traffic: 0, requests: 0, domains: 0, amount: 0, domainRevenueFee: 0 });
-    }
+    if (!aggMap.has(key)) aggMap.set(key, emptyAgg());
     const a = aggMap.get(key);
     a.traffic  += Number(r.traffic  || 0);
     a.requests += Number(r.requests || 0);
     a.domains  += Number(r.domains  || 0);
     a.amount   += Number(r.amount   || 0);
     a.domainRevenueFee += Number(r.domains || 0) * Number(r.unit_price_domain || 0);
+    a.planRevenue += planRevenueOf(r, null);
+    a.planCost    += planCostOf(alloc, r.id, null);
   }
 
   // Customer count per (provider, scene), even when no usage exists yet.
@@ -107,17 +110,17 @@ function listSceneCosts(withStats = false) {
 
   return rows.map(r => {
     const key = `${r.provider}|${r.scene}`;
-    const a = aggMap.get(key) || { traffic: 0, requests: 0, domains: 0, amount: 0, domainRevenueFee: 0 };
+    const a = aggMap.get(key) || emptyAgg();
     const traffic  = Number(a.traffic || 0);
     const requests = Number(a.requests || 0);
     const domains  = Number(a.domains || 0);
-    // Revenue = SUM(amount) + Σ(peak × customer's own domain price).
-    const revenue  = Number(a.amount || 0) + Number(a.domainRevenueFee || 0);
+    // Revenue = SUM(amount) + Σ(peak × customer's own domain price) + plan fees.
+    const revenue  = Number(a.amount || 0) + Number(a.domainRevenueFee || 0) + a.planRevenue;
     const platformCost = revenue * Number(r.platform_cost_ratio || 0);
     const trafficFee   = traffic  * Number(r.traffic_unit_price || 0);
     const requestFee   = requests * Number(r.request_unit_price || 0);
     const domainFee    = domains  * Number(r.domain_unit_price || 0);
-    const resourceCost = trafficFee + requestFee + domainFee;
+    const resourceCost = trafficFee + requestFee + domainFee + a.planCost;
     const profit = revenue - platformCost - resourceCost;
     return {
       ...r,
@@ -130,6 +133,8 @@ function listSceneCosts(withStats = false) {
       total_traffic_fee:     round2(trafficFee),
       total_request_fee:     round2(requestFee),
       total_domain_fee:      round2(domainFee),
+      total_plan_revenue:    round2(a.planRevenue),
+      total_plan_cost:       round2(a.planCost),
       total_resource_cost:   round2(resourceCost),
       total_gross_profit:    round2(profit),
       margin: revenue > 0 ? round4(profit / revenue) : null,
@@ -203,6 +208,162 @@ function resolveCost(cm, provider, scene) {
 }
 
 // =====================================================
+// Monthly plan fees (套餐月费)
+//
+//   Revenue side — customers.plan_monthly_fee (USDT/月)
+//     Charged in FULL for every month in
+//       [plan_fee_start_month (fallback: created month), end]
+//     where end = current month, or the termination month for a
+//     terminated customer. Folded into revenue (so it also reduces the
+//     balance and is subject to platform_cost_ratio).
+//
+//   Cost side — provider_plan_fees.plan_monthly_fee (USDT/月, per platform)
+//     For each month >= plan_start_month, the fee is split EVENLY across
+//     the provider's customers active in that month (active = from
+//     min(created month, first usage month) to end). Each customer's share
+//     is folded into its resource cost, so customer / platform / overview
+//     gross profit all stay consistent. A month in which the platform has
+//     no active customer is not attributed anywhere.
+// =====================================================
+
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+function validMonth(s) { return (typeof s === 'string' && MONTH_RE.test(s)) ? s : null; }
+function ymOf(s) {
+  const m = String(s || '').slice(0, 7);
+  return MONTH_RE.test(m) ? m : null;
+}
+function nextMonth(ym) {
+  let [y, m] = ym.split('-').map(Number);
+  m += 1;
+  if (m > 12) { m = 1; y += 1; }
+  return `${y}-${String(m).padStart(2, '0')}`;
+}
+/** Inclusive list of YYYY-MM between from and to (capped at 100 years). */
+function monthRange(from, to) {
+  const out = [];
+  if (!from || !to || from > to) return out;
+  for (let cur = from; cur <= to && out.length < 1200; cur = nextMonth(cur)) out.push(cur);
+  return out;
+}
+/** Last month a customer is billed / allocated: termination month or now. */
+function customerEndMonth(c) {
+  const now = nowYearMonth();
+  if (c && c.status === 'terminated') {
+    const t = ymOf(c.terminated_at);
+    if (t && t < now) return t;
+  }
+  return now;
+}
+/** Months in which the customer pays its plan fee. */
+function customerPlanMonths(c) {
+  if (!c || !(Number(c.plan_monthly_fee || 0) > 0)) return [];
+  const start = validMonth(c.plan_fee_start_month) || ymOf(c.created_at) || nowYearMonth();
+  return monthRange(start, customerEndMonth(c));
+}
+/** Plan-fee revenue of a customer for one month, or lifetime when month is falsy. */
+function planRevenueOf(c, month) {
+  const months = customerPlanMonths(c);
+  const fee = Number((c && c.plan_monthly_fee) || 0);
+  if (month) return months.includes(month) ? fee : 0;
+  return fee * months.length;
+}
+
+/** All platform plan-fee rows. */
+function listProviderCosts() {
+  return db.prepare(`
+    SELECT provider, plan_monthly_fee, plan_start_month, remark, updated_at
+    FROM provider_plan_fees ORDER BY provider ASC
+  `).all();
+}
+
+/**
+ * Upsert a platform's plan fee. `undefined` fields keep the stored value.
+ * A positive fee without a start month starts from the current month, so
+ * configuring a fee never silently back-bills history.
+ */
+function setProviderCost(provider, { plan_monthly_fee, plan_start_month, remark } = {}) {
+  if (!provider) throw new Error('provider is required');
+  const cur = db.prepare(`SELECT * FROM provider_plan_fees WHERE provider = ?`).get(provider) || {};
+  const fee = plan_monthly_fee === undefined
+    ? Number(cur.plan_monthly_fee || 0)
+    : Math.max(0, Number(plan_monthly_fee) || 0);
+  let start = plan_start_month === undefined ? (cur.plan_start_month || null) : plan_start_month;
+  if (start !== null && !validMonth(start)) throw new Error('plan_start_month must be YYYY-MM');
+  if (fee > 0 && !start) start = nowYearMonth();
+  const rem = remark === undefined ? (cur.remark || null) : (remark || null);
+  db.prepare(`
+    INSERT INTO provider_plan_fees (provider, plan_monthly_fee, plan_start_month, remark, updated_at)
+    VALUES (?, ?, ?, ?, datetime('now','localtime'))
+    ON CONFLICT(provider) DO UPDATE SET
+      plan_monthly_fee = excluded.plan_monthly_fee,
+      plan_start_month = excluded.plan_start_month,
+      remark           = excluded.remark,
+      updated_at       = excluded.updated_at
+  `).run(provider, fee, start, rem);
+  return db.prepare(`SELECT * FROM provider_plan_fees WHERE provider = ?`).get(provider);
+}
+
+/**
+ * Allocate every platform plan fee to customers.
+ * @returns {Map<number, Map<string, number>>} customerId -> (month -> share USDT)
+ */
+function buildPlanCostAlloc() {
+  const alloc = new Map();
+  const plans = new Map();
+  for (const r of listProviderCosts()) {
+    const fee = Number(r.plan_monthly_fee || 0);
+    if (fee > 0) plans.set(r.provider, { fee, start: validMonth(r.plan_start_month) });
+  }
+  if (!plans.size) return alloc;
+
+  const customers = db.prepare(`
+    SELECT id, provider, status, created_at, terminated_at FROM customers
+  `).all();
+  const firstUsage = new Map(db.prepare(`
+    SELECT customer_id, MIN(substr(usage_date, 1, 7)) AS m FROM usage_records GROUP BY customer_id
+  `).all().map(r => [r.customer_id, r.m]));
+
+  const members = new Map(); // `${provider}|${month}` -> [customerId]
+  for (const c of customers) {
+    const plan = plans.get(c.provider);
+    if (!plan) continue;
+    const starts = [ymOf(c.created_at), ymOf(firstUsage.get(c.id))].filter(Boolean).sort();
+    let from = starts[0] || nowYearMonth();
+    if (plan.start && plan.start > from) from = plan.start;
+    for (const m of monthRange(from, customerEndMonth(c))) {
+      const key = `${c.provider}|${m}`;
+      if (!members.has(key)) members.set(key, []);
+      members.get(key).push(c.id);
+    }
+  }
+  for (const [key, ids] of members) {
+    const share = plans.get(key.split('|')[0]).fee / ids.length;
+    for (const id of ids) {
+      if (!alloc.has(id)) alloc.set(id, new Map());
+      alloc.get(id).set(key.split('|')[1], share);
+    }
+  }
+  return alloc;
+}
+
+/** Per-request cache of the allocation, keyed on the cost map object. */
+function getPlanAlloc(cm) {
+  if (!cm) return buildPlanCostAlloc();
+  if (!cm.__planAlloc) cm.__planAlloc = buildPlanCostAlloc();
+  return cm.__planAlloc;
+}
+
+/** A customer's allocated platform plan cost for one month, or lifetime. */
+function planCostOf(alloc, customerId, month) {
+  const m = alloc.get(customerId);
+  if (!m) return 0;
+  if (month) return Number(m.get(month) || 0);
+  let s = 0;
+  for (const v of m.values()) s += v;
+  return s;
+}
+
+// =====================================================
 // Provider × scene summary (for overview "by data source" card)
 // =====================================================
 
@@ -246,8 +407,11 @@ function listProviderSummaries(month) {
   // × customer.unit_price_domain must be computed per-customer before
   // rolling up to (provider, scene).
   const allCustomers = db.prepare(`
-    SELECT id, provider, scene, unit_price_domain FROM customers
+    SELECT id, provider, scene, unit_price_domain,
+           plan_monthly_fee, plan_fee_start_month, created_at, status, terminated_at
+    FROM customers
   `).all();
+  const alloc = getPlanAlloc(cm);
 
   const perCust = new Map(); // customerId -> {life,{traffic,requests,domains,amount}, month{...}}
   for (const c of allCustomers) {
@@ -255,6 +419,10 @@ function listProviderSummaries(month) {
       provider: c.provider,
       scene:    c.scene || 'download',
       priceDomain: Number(c.unit_price_domain || 0),
+      planRevenueLife:  planRevenueOf(c, null),
+      planRevenueMonth: isAll ? planRevenueOf(c, null) : planRevenueOf(c, m),
+      planCostLife:     planCostOf(alloc, c.id, null),
+      planCostMonth:    isAll ? planCostOf(alloc, c.id, null) : planCostOf(alloc, c.id, m),
       life:  { traffic: 0, requests: 0, domains: 0, amount: 0 },
       month: { traffic: 0, requests: 0, domains: 0, amount: 0 },
     });
@@ -308,10 +476,10 @@ function listProviderSummaries(month) {
   // Roll up per-customer numbers to (provider, scene). Domain metrics from
   // each customer are ADDED at this level (each customer contributes its
   // own peak); revenue = SUM(amount) + SUM(customer.peakDomains × customer.priceDomain).
-  const lifeMap  = new Map();   // key -> { traffic, requests, domains, amount, domainRevenueFee }
+  const lifeMap  = new Map();   // key -> { traffic, requests, domains, amount, domainRevenueFee, planRevenue, planCost }
   const monthMap = new Map();
   const ensure = (mp, key) => {
-    if (!mp.has(key)) mp.set(key, { traffic: 0, requests: 0, domains: 0, amount: 0, domainRevenueFee: 0 });
+    if (!mp.has(key)) mp.set(key, { traffic: 0, requests: 0, domains: 0, amount: 0, domainRevenueFee: 0, planRevenue: 0, planCost: 0 });
     return mp.get(key);
   };
   for (const [, p] of perCust) {
@@ -322,16 +490,19 @@ function listProviderSummaries(month) {
     L.domains  += p.life.domains;
     L.amount   += p.life.amount;
     L.domainRevenueFee += p.life.domains * p.priceDomain;
+    L.planRevenue += p.planRevenueLife;
+    L.planCost    += p.planCostLife;
+    const M = ensure(monthMap, key);
+    M.planRevenue += p.planRevenueMonth;
+    M.planCost    += p.planCostMonth;
     if (isAll) {
       // Month view mirrors lifetime when isAll.
-      const M = ensure(monthMap, key);
       M.traffic  += p.life.traffic;
       M.requests += p.life.requests;
       M.domains  += p.life.domains;
       M.amount   += p.life.amount;
       M.domainRevenueFee += p.life.domains * p.priceDomain;
     } else {
-      const M = ensure(monthMap, key);
       M.traffic  += p.month.traffic;
       M.requests += p.month.requests;
       M.domains  += p.month.domains;
@@ -345,27 +516,28 @@ function listProviderSummaries(month) {
   for (const r of listSceneCosts(false)) combos.add(`${r.provider}|${r.scene}`);
   for (const r of cntRows) combos.add(`${r.provider}|${r.scene}`);
 
+  const emptyAgg = { traffic: 0, requests: 0, domains: 0, amount: 0, domainRevenueFee: 0, planRevenue: 0, planCost: 0 };
   const out = [];
   for (const key of combos) {
     const [provider, scene] = key.split('|');
     const cost = resolveCost(cm, provider, scene);
 
-    const life  = lifeMap.get(key) || { traffic: 0, requests: 0, domains: 0, amount: 0, domainRevenueFee: 0 };
+    const life  = lifeMap.get(key) || emptyAgg;
     const lifeTraffic  = Number(life.traffic || 0);
     const lifeRequests = Number(life.requests || 0);
     const lifeDomains  = Number(life.domains || 0);
-    // Revenue = SUM(amount) + Σ(customer peak_domains × customer domain_price)
-    const lifeRevenue  = Number(life.amount || 0) + Number(life.domainRevenueFee || 0);
+    // Revenue = SUM(amount) + Σ(customer peak_domains × customer domain_price) + plan fees
+    const lifeRevenue  = Number(life.amount || 0) + Number(life.domainRevenueFee || 0) + life.planRevenue;
     const lifePlatform = lifeRevenue * cost.platform;
-    const lifeResource = lifeTraffic * cost.traffic + lifeRequests * cost.request + lifeDomains * cost.domain;
+    const lifeResource = lifeTraffic * cost.traffic + lifeRequests * cost.request + lifeDomains * cost.domain + life.planCost;
 
-    const mo = monthMap.get(key) || { traffic: 0, requests: 0, domains: 0, amount: 0, domainRevenueFee: 0 };
+    const mo = monthMap.get(key) || emptyAgg;
     const mTraffic  = Number(mo.traffic || 0);
     const mRequests = Number(mo.requests || 0);
     const mDomains  = Number(mo.domains || 0);
-    const mRevenue  = Number(mo.amount || 0) + Number(mo.domainRevenueFee || 0);
+    const mRevenue  = Number(mo.amount || 0) + Number(mo.domainRevenueFee || 0) + mo.planRevenue;
     const mPlatform = mRevenue * cost.platform;
-    const mResource = mTraffic * cost.traffic + mRequests * cost.request + mDomains * cost.domain;
+    const mResource = mTraffic * cost.traffic + mRequests * cost.request + mDomains * cost.domain + mo.planCost;
 
     out.push({
       provider,
@@ -386,6 +558,8 @@ function listProviderSummaries(month) {
       month_traffic_fee:    round2(mTraffic * cost.traffic),
       month_request_fee:    round2(mRequests * cost.request),
       month_domain_fee:     round2(mDomains * cost.domain),
+      month_plan_revenue:   round2(mo.planRevenue),
+      month_plan_cost:      round2(mo.planCost),
       month_resource_cost:  round2(mResource),
       month_gross_profit:   round2(mRevenue - mPlatform - mResource),
       month_margin:         mRevenue > 0 ? round4((mRevenue - mPlatform - mResource) / mRevenue) : null,
@@ -398,6 +572,8 @@ function listProviderSummaries(month) {
       total_traffic_fee:    round2(lifeTraffic * cost.traffic),
       total_request_fee:    round2(lifeRequests * cost.request),
       total_domain_fee:     round2(lifeDomains * cost.domain),
+      total_plan_revenue:   round2(life.planRevenue),
+      total_plan_cost:      round2(life.planCost),
       total_resource_cost:  round2(lifeResource),
       total_gross_profit:   round2(lifeRevenue - lifePlatform - lifeResource),
       total_margin:         lifeRevenue > 0 ? round4((lifeRevenue - lifePlatform - lifeResource) / lifeRevenue) : null,
@@ -435,7 +611,11 @@ function listProviderSummaries(month) {
  */
 function getCustomerStats(customerId, costMap) {
   const cm = costMap || buildCostMap();
-  const c = db.prepare(`SELECT id, provider, scene, unit_price, unit_price_traffic, unit_price_request, unit_price_domain, min_commit_start_month FROM customers WHERE id = ?`).get(customerId);
+  const c = db.prepare(`
+    SELECT id, provider, scene, unit_price, unit_price_traffic, unit_price_request, unit_price_domain,
+           min_commit_start_month, plan_monthly_fee, plan_fee_start_month, created_at, status, terminated_at
+    FROM customers WHERE id = ?
+  `).get(customerId);
   const provider = c ? c.provider : null;
   const scene    = c ? (c.scene || 'download') : 'download';
   const cost = resolveCost(cm, provider, scene);
@@ -519,15 +699,21 @@ function getCustomerStats(customerId, costMap) {
     }
   }
 
+  // Monthly plan fees: customer's own fee (revenue) and its share of the
+  // platform's plan fee (cost).
+  const totalPlanRevenue = round2(planRevenueOf(c, null));
+  const totalPlanCost    = c ? round2(planCostOf(getPlanAlloc(cm), c.id, null)) : 0;
+
   const totalRevenue = round2(
     Number(u.amount_sum || 0) - displacedTrafficFee + totalMinCommitFee + totalDomainRevenueFee
+    + totalPlanRevenue
   );
 
-  // Cost side (three-mode).
+  // Cost side (three-mode + platform plan share).
   const totalTrafficCost  = round2(totalTraffic  * cost.traffic);
   const totalRequestCost  = round2(totalRequests * cost.request);
   const totalDomainCost   = round2(totalDomains  * cost.domain);
-  const totalResource     = round2(totalTrafficCost + totalRequestCost + totalDomainCost);
+  const totalResource     = round2(totalTrafficCost + totalRequestCost + totalDomainCost + totalPlanCost);
   const totalPlatform     = round2(totalRevenue * cost.platform);   // % of revenue
   const totalProfit       = round2(totalRevenue - totalPlatform - totalResource);
   const balance           = round2(totalRecharge - totalRevenue);
@@ -550,6 +736,9 @@ function getCustomerStats(customerId, costMap) {
     // Revenue-side CN2 min-commit top-up (0 for non-CN2). Sum of the
     // preferred (final > mid) settlement fee across all settled months.
     totalMinCommitFee,
+    // 套餐月费收入 (revenue side) / 平台套餐月费分摊成本 (in resource cost).
+    totalPlanRevenue,
+    totalPlanCost,
     totalResourceCost: totalResource,
     totalGrossProfit:  totalProfit,
     balance,
@@ -583,9 +772,14 @@ function getCustomerStats(customerId, costMap) {
  */
 function getCustomerMonthlyUsage(customerId, month, costMap) {
   const cm = costMap || buildCostMap();
-  const c = db.prepare(`SELECT provider, scene, unit_price_domain, min_commit_start_month FROM customers WHERE id = ?`).get(customerId);
+  const c = db.prepare(`
+    SELECT id, provider, scene, unit_price_domain, min_commit_start_month,
+           plan_monthly_fee, plan_fee_start_month, created_at, status, terminated_at
+    FROM customers WHERE id = ?
+  `).get(customerId);
   const cost = resolveCost(cm, c && c.provider, c && (c.scene || 'download'));
   const priceDomain = c ? Number(c.unit_price_domain || 0) : 0;
+  const alloc = getPlanAlloc(cm);
 
   let sql = `
     SELECT substr(usage_date, 1, 7)  AS month,
@@ -604,6 +798,20 @@ function getCustomerMonthlyUsage(customerId, month, costMap) {
   sql += ` GROUP BY month ORDER BY month ASC`;
 
   const rows = db.prepare(sql).all(...params);
+
+  // Months carrying only plan fees (no usage yet) still need a row.
+  if (c) {
+    const seen = new Set(rows.map(r => r.month));
+    const planMonths = new Set(customerPlanMonths(c));
+    const allocMonths = alloc.get(c.id);
+    if (allocMonths) for (const k of allocMonths.keys()) planMonths.add(k);
+    for (const pm of planMonths) {
+      if (seen.has(pm) || (month && pm !== month)) continue;
+      rows.push({ month: pm, traffic_gb: 0, request_count: 0, domain_count: 0,
+        traffic_fee_sum: 0, request_fee_sum: 0, amount: 0, days: 0 });
+    }
+    rows.sort((a, b) => (a.month < b.month ? -1 : a.month > b.month ? 1 : 0));
+  }
 
   // Min-commit (any scene): for each month, if we've settled a fee (see
   // services/minCommit.js), it replaces the raw traffic-fee portion of
@@ -647,13 +855,15 @@ function getCustomerMonthlyUsage(customerId, month, costMap) {
       ? trafficFeeSum
       : round2(Math.max(0, amount - requestFeeSum));
     const trafficRevenueFee = commit ? minCommitFee : rawTrafficFee;
-    const revenue = round2(trafficRevenueFee + requestFeeSum + domainRevenueFee);
+    const planRevenue = round2(planRevenueOf(c, r.month));
+    const planCost    = c ? round2(planCostOf(alloc, c.id, r.month)) : 0;
+    const revenue = round2(trafficRevenueFee + requestFeeSum + domainRevenueFee + planRevenue);
 
-    // Cost-side per-axis fees (unchanged — driven by scene_costs).
+    // Cost-side per-axis fees (driven by scene_costs) + platform plan share.
     const trafficFee = round2(traffic * cost.traffic);
     const requestFee = round2(requests * cost.request);
     const domainFee  = round2(domains * cost.domain);
-    const resource   = trafficFee + requestFee + domainFee;
+    const resource   = round2(trafficFee + requestFee + domainFee + planCost);
     const platform   = round2(revenue * cost.platform);
     return {
       month:         r.month,
@@ -678,6 +888,8 @@ function getCustomerMonthlyUsage(customerId, month, costMap) {
       traffic_fee:   trafficFee,
       request_fee:   requestFee,
       domain_fee:    domainFee,
+      plan_revenue:  planRevenue,             // 套餐月费收入
+      plan_cost:     planCost,                // 平台套餐月费分摊 (in resource_cost)
       resource_cost: resource,
       gross_profit:  round2(revenue - platform - resource),
       days:          r.days,
@@ -712,7 +924,7 @@ function listCustomersWithStats(month) {
     const priceDomain = Number(c.unit_price_domain || 0);
 
     let monthTraffic, monthRequests, monthDomains, monthRevenue,
-        monthResource, monthPlatform, monthProfit;
+        monthResource, monthPlatform, monthProfit, monthPlanRevenue, monthPlanCost;
     if (isAll) {
       // "全区间" mode — current-period numbers are simply the lifetime ones.
       monthTraffic   = s.totalTraffic;
@@ -722,6 +934,8 @@ function listCustomersWithStats(month) {
       monthResource  = s.totalResourceCost;
       monthPlatform  = s.totalPlatformCost;
       monthProfit    = s.totalGrossProfit;
+      monthPlanRevenue = s.totalPlanRevenue;
+      monthPlanCost    = s.totalPlanCost;
     } else {
       const mr = monthRow.get(c.id, m);
       monthTraffic   = Number(mr.traffic_gb || 0);
@@ -731,11 +945,14 @@ function listCustomersWithStats(month) {
       // customer's own domain price using peak domains.
       const amountSum         = Number(mr.amount || 0);
       const domainRevenueFee  = round2(monthDomains * priceDomain);
-      monthRevenue    = round2(amountSum + domainRevenueFee);
-      // Cost side (three-mode).
+      monthPlanRevenue = round2(planRevenueOf(c, m));
+      monthPlanCost    = round2(planCostOf(getPlanAlloc(cm), c.id, m));
+      monthRevenue    = round2(amountSum + domainRevenueFee + monthPlanRevenue);
+      // Cost side (three-mode + platform plan share).
       monthResource   = round2(monthTraffic * cost.traffic
                             + monthRequests * cost.request
-                            + monthDomains  * cost.domain);
+                            + monthDomains  * cost.domain
+                            + monthPlanCost);
       monthPlatform   = round2(monthRevenue * cost.platform);
       monthProfit     = round2(monthRevenue - monthPlatform - monthResource);
     }
@@ -752,6 +969,8 @@ function listCustomersWithStats(month) {
       month_traffic_fee:    round2(monthTraffic * cost.traffic),
       month_request_fee:    round2(monthRequests * cost.request),
       month_domain_fee:     round2(monthDomains * cost.domain),
+      month_plan_revenue:   monthPlanRevenue,
+      month_plan_cost:      monthPlanCost,
       month_resource_cost:  monthResource,
       month_gross_profit:   monthProfit,
       total_recharge:       s.totalRecharge,
@@ -764,6 +983,8 @@ function listCustomersWithStats(month) {
       total_traffic_fee:    s.totalTrafficFee,
       total_request_fee:    s.totalRequestFee,
       total_domain_fee:     s.totalDomainFee,
+      total_plan_revenue:   s.totalPlanRevenue,
+      total_plan_cost:      s.totalPlanCost,
       total_resource_cost:  s.totalResourceCost,
       total_gross_profit:   s.totalGrossProfit,
       balance:              s.balance,
@@ -854,6 +1075,9 @@ module.exports = {
   setSceneCost,
   buildCostMap,
   resolveCost,
+  // platform monthly plan fee (套餐月费成本)
+  listProviderCosts,
+  setProviderCost,
   // misc
   nowYearMonth,
   round2,
