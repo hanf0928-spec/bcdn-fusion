@@ -40,10 +40,24 @@
  *                              everyone's traffic to one customer.
  */
 
-const EsaSdk = require('@alicloud/esa20240910');
-const { $OpenApiUtil } = require('@alicloud/openapi-core');
-
-const EsaClient = EsaSdk.default;
+// The Alibaba Cloud SDK is loaded lazily on first use. A missing dependency
+// (e.g. a deploy that pulled the code but skipped `npm install`) must only
+// fail ESA syncs with a clear message — never crash the whole server at boot.
+let _sdk = null;
+function sdk() {
+  if (_sdk) return _sdk;
+  try {
+    const esa = require('@alicloud/esa20240910');
+    const { $OpenApiUtil } = require('@alicloud/openapi-core');
+    _sdk = { EsaSdk: esa, EsaClient: esa.default, $OpenApiUtil };
+    return _sdk;
+  } catch (e) {
+    throw new Error(
+      `esa: Alibaba Cloud SDK not installed (${e.code || e.message}). ` +
+      'Run `npm install` in the project directory and restart the service.'
+    );
+  }
+}
 
 const DEFAULT_REGION   = (process.env.ESA_REGION || 'cn-hangzhou').trim();
 const DEFAULT_ENDPOINT = (process.env.ESA_ENDPOINT || '').trim();
@@ -72,6 +86,7 @@ const ESA_HOST_RE      = /^esa(?:\.([a-z0-9-]+))?\.aliyuncs\.com$/i;
 async function fetchDailyTraffic(cfg) {
   assertCreds(cfg);
   if (!cfg.startDate || !cfg.endDate) throw new Error('esa: startDate/endDate required');
+  const { EsaSdk } = sdk();
 
   const client = createClient(cfg);
   const sites  = await resolveScope(client, cfg);
@@ -156,6 +171,7 @@ async function fetchDailyTraffic(cfg) {
  */
 async function fetchDomainCount(cfg) {
   assertCreds(cfg);
+  const { EsaSdk } = sdk();
   const client = createClient(cfg);
   let sites = await resolveScope(client, cfg);
   if (sites === null) sites = await listSites(client, {});
@@ -181,6 +197,7 @@ async function fetchDomainCount(cfg) {
  */
 async function resolveSitesByTag(cfg) {
   assertCreds(cfg);
+  const { EsaSdk } = sdk();
   const tagKey   = String(cfg.tagKey   || '').trim();
   const tagValue = String(cfg.tagValue || '').trim();
   if (!tagKey || !tagValue) throw new Error('esa: tagKey and tagValue are both required');
@@ -204,6 +221,7 @@ function assertCreds(cfg) {
  * @returns {Promise<Array<{siteId, siteName}>|null>} null => account-level
  */
 async function resolveScope(client, cfg) {
+  const { EsaSdk } = sdk();
   const tagKey   = String(cfg.tagKey   || '').trim();
   const tagValue = String(cfg.tagValue || '').trim();
   if (tagKey && tagValue) {
@@ -240,6 +258,7 @@ async function resolveScope(client, cfg) {
 
 /** Paginate ListSites with the given filters. */
 async function listSites(client, filters) {
+  const { EsaSdk } = sdk();
   const out = [];
   for (let page = 1; page <= 100; page++) {
     const resp = await withRetry(() => client.listSites(new EsaSdk.ListSitesRequest({
@@ -267,6 +286,7 @@ async function listSites(client, filters) {
  *   3. esa.<ESA_REGION>.aliyuncs.com
  */
 function createClient(cfg) {
+  const { EsaClient, $OpenApiUtil } = sdk();
   const { endpoint, regionId } = resolveEndpoint(cfg.baseUrl);
   const config = new $OpenApiUtil.Config({
     accessKeyId:     String(cfg.apiUser).trim(),
