@@ -560,7 +560,7 @@ async function renderCustomerPage(el, id) {
           <div class="stat-foot">占营收 ${(Number(c.platform_cost_ratio || 0) * 100).toFixed(2)}%</div></div>
         <div class="stat-card"><div class="stat-label">累计资源成本</div>
           <div class="stat-value num">$ ${fmt.money(c.total_resource_cost)} <span class="text-base text-slate-400">USDT</span></div>
-          <div class="stat-foot">流量 ${fmt.money(c.total_traffic_fee)} · 请求 ${fmt.money(c.total_request_fee)} · 域名 ${fmt.money(c.total_domain_fee)}${Number(c.total_plan_cost || 0) > 0 ? ` · 套餐分摊 ${fmt.money(c.total_plan_cost)}` : ''}</div></div>
+          <div class="stat-foot">流量 ${fmt.money(c.total_traffic_fee)} · 请求 ${fmt.money(c.total_request_fee)} · 域名 ${fmt.money(c.total_domain_fee)}${Number(c.total_plan_cost || 0) > 0 ? ` · 套餐分摊 ${fmt.money(c.total_plan_cost)}` : ''}${Number(c.total_traffic_floor_fee || 0) > 0 ? ` <span class="text-amber-600">（含量保底补差 ${fmt.money(c.total_traffic_floor_fee)}）</span>` : ''}</div></div>
         <div class="stat-card"><div class="stat-label">累计毛利</div>
           <div class="stat-value num ${Number(c.total_gross_profit) >= 0 ? 'text-emerald-600' : 'text-rose-600'}">$ ${fmt.money(c.total_gross_profit)} <span class="text-base text-slate-400">USDT</span></div>
           <div class="stat-foot">${Number(c.total_revenue ?? 0) > 0 ? `毛利率 ${(Number(c.total_gross_profit) / Number(c.total_revenue) * 100).toFixed(1)}%` : '—'}</div></div>
@@ -1658,6 +1658,9 @@ async function openProviderCostModal() {
     const profit   = Number(r.total_gross_profit || 0);
     const profitClass = profit >= 0 ? 'text-emerald-700' : 'text-rose-600';
     const margin = (r.margin != null) ? `${(Number(r.margin) * 100).toFixed(1)}%` : '—';
+    // Traffic floor (流量保底) is stored in GB, edited in TB like elsewhere.
+    const floorTB = (Number(r.min_commit_gb || 0) / GB_PER_TB).toFixed(4);
+    const floorFee = fmt.money(r.total_traffic_floor_fee || 0);
     return `
       <div class="border border-slate-200 rounded-lg p-4" data-provider="${fmt.esc(provider)}" data-scene="${fmt.esc(scene)}">
         <div class="flex items-center justify-between mb-3">
@@ -1672,6 +1675,9 @@ async function openProviderCostModal() {
             <div class="flex items-baseline justify-between"><span class="text-slate-500">营收</span><span class="num text-slate-800">$ ${revenue}</span></div>
             <div class="flex items-baseline justify-between"><span class="text-slate-500">平台成本</span><span class="num text-slate-500">$ ${platCost}</span></div>
             <div class="flex items-baseline justify-between"><span class="text-slate-500">资源成本</span><span class="num text-slate-500">$ ${resCost}</span></div>
+            ${Number(r.total_traffic_floor_fee || 0) > 0
+              ? `<div class="flex items-baseline justify-between col-span-2"><span class="text-slate-500">其中流量保底补差</span><span class="num text-amber-600">$ ${floorFee}</span></div>`
+              : ''}
             <div class="flex items-baseline justify-between col-span-2 border-t border-slate-200 mt-1 pt-1">
               <span class="text-slate-500">毛利 <span class="text-slate-400">(${margin})</span></span>
               <span class="num font-semibold ${profitClass}">$ ${fmt.money(profit)}</span>
@@ -1705,6 +1711,21 @@ async function openProviderCostModal() {
               <input class="flex-1 min-w-0 px-3 py-2 border border-slate-300 rounded-lg text-sm num"
                      name="domain_cnt" type="number" step="0.01" min="0" value="${dCnt}" />
             </div>
+            <div class="flex items-center gap-2">
+              <label class="text-xs font-medium text-slate-600 shrink-0 w-28">流量保底 <span class="text-slate-400 font-normal">TB/月</span></label>
+              <input class="flex-1 min-w-0 px-3 py-2 border border-slate-300 rounded-lg text-sm num"
+                     name="floor_tb" type="number" step="0.01" min="0" value="${floorTB}"
+                     placeholder="0 = 不启用" title="每月不足该流量时按保底流量结算成本（max(保底, 实际) × 流量单价）" />
+            </div>
+            <div class="flex items-center gap-2">
+              <label class="text-xs font-medium text-slate-600 shrink-0 w-28">保底生效</label>
+              <input class="flex-1 min-w-0 px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                     name="floor_start_month" type="month" value="${fmt.esc(r.min_commit_start_month || '')}"
+                     title="留空则从本月开始；不会追溯统计到更早月份" />
+            </div>
+          </div>
+          <div class="text-xs text-slate-400 -mt-1">
+            当月实际流量低于保底时，成本按 <span class="text-slate-500">max(保底, 实际) × 流量单价</span> 计算，差额按月分摊给该组合的客户。
           </div>
           <div>
             <label class="block text-xs font-medium text-slate-600 mb-1">备注</label>
@@ -1745,6 +1766,8 @@ async function openProviderCostModal() {
         const tTB     = parseFloat(card.querySelector('[name=traffic_tb]').value || '0');
         const rWan    = parseFloat(card.querySelector('[name=request_wan]').value || '0');
         const dCnt    = parseFloat(card.querySelector('[name=domain_cnt]').value || '0');
+        const floorTb = parseFloat(card.querySelector('[name=floor_tb]').value || '0');
+        const floorStart = card.querySelector('[name=floor_start_month]').value || null;
         const remark  = card.querySelector('[name=remark]').value.trim() || null;
         await API.put(`/api/scene-costs/${encodeURIComponent(provider)}/${encodeURIComponent(scene)}`, {
           // platform_cost_ratio is stored as a 0~1 ratio.
@@ -1755,6 +1778,9 @@ async function openProviderCostModal() {
           request_unit_price:   Number.isFinite(rWan)  ? rWan  / 10000         : 0,
           // domain_unit_price stored USDT/域名, UI is the same unit.
           domain_unit_price:    Number.isFinite(dCnt)  ? dCnt                 : 0,
+          // Traffic floor: UI edits TB, stored GB.
+          min_commit_gb:        Number.isFinite(floorTb) ? Math.max(0, floorTb) * GB_PER_TB : 0,
+          min_commit_start_month: floorStart,
           remark,
         });
       }

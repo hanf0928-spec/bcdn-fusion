@@ -62,6 +62,7 @@ function listSceneCosts(withStats = false) {
   const rows = db.prepare(`
     SELECT provider, scene, platform_cost_ratio,
            traffic_unit_price, request_unit_price, domain_unit_price,
+           min_commit_gb, min_commit_start_month,
            remark, updated_at
     FROM scene_costs
     ORDER BY provider ASC, scene ASC
@@ -86,6 +87,7 @@ function listSceneCosts(withStats = false) {
     GROUP BY c.id
   `).all();
   const alloc = buildPlanCostAlloc();
+  const floorAlloc = buildTrafficFloorAlloc();
 
   const emptyAgg = () => ({ traffic: 0, requests: 0, domains: 0, amount: 0, domainRevenueFee: 0, planRevenue: 0, planCost: 0 });
   const aggMap = new Map();
@@ -117,7 +119,9 @@ function listSceneCosts(withStats = false) {
     // Revenue = SUM(amount) + Σ(peak × customer's own domain price) + plan fees.
     const revenue  = Number(a.amount || 0) + Number(a.domainRevenueFee || 0) + a.planRevenue;
     const platformCost = revenue * Number(r.platform_cost_ratio || 0);
-    const trafficFee   = traffic  * Number(r.traffic_unit_price || 0);
+    // Traffic fee includes the monthly floor uplift of this combo.
+    const floorFee     = floorUpliftCombo(floorAlloc, r.provider, r.scene, null);
+    const trafficFee   = traffic  * Number(r.traffic_unit_price || 0) + floorFee;
     const requestFee   = requests * Number(r.request_unit_price || 0);
     const domainFee    = domains  * Number(r.domain_unit_price || 0);
     const resourceCost = trafficFee + requestFee + domainFee + a.planCost;
@@ -131,6 +135,7 @@ function listSceneCosts(withStats = false) {
       total_revenue:         round2(revenue),
       total_platform_cost:   round2(platformCost),
       total_traffic_fee:     round2(trafficFee),
+      total_traffic_floor_fee: round2(floorFee),
       total_request_fee:     round2(requestFee),
       total_domain_fee:      round2(domainFee),
       total_plan_revenue:    round2(a.planRevenue),
@@ -145,7 +150,8 @@ function listSceneCosts(withStats = false) {
 function getSceneCost(provider, scene) {
   const row = db.prepare(`
     SELECT provider, scene, platform_cost_ratio,
-           traffic_unit_price, request_unit_price, domain_unit_price
+           traffic_unit_price, request_unit_price, domain_unit_price,
+           min_commit_gb, min_commit_start_month
     FROM scene_costs WHERE provider = ? AND scene = ?
   `).get(provider, scene);
   return row || {
@@ -154,25 +160,42 @@ function getSceneCost(provider, scene) {
     traffic_unit_price: 0,
     request_unit_price: 0,
     domain_unit_price: 0,
+    min_commit_gb: 0,
+    min_commit_start_month: null,
   };
 }
 
 function setSceneCost(provider, scene, {
-  platform_cost_ratio, traffic_unit_price, request_unit_price, domain_unit_price, remark,
+  platform_cost_ratio, traffic_unit_price, request_unit_price, domain_unit_price,
+  min_commit_gb, min_commit_start_month, remark,
 }) {
   if (!provider) throw new Error('provider is required');
   if (!scene) throw new Error('scene is required');
+  const floorGb = Math.max(0, Number(min_commit_gb || 0));
+  let floorStart = min_commit_start_month === undefined
+    ? (getSceneCost(provider, scene).min_commit_start_month || null)
+    : min_commit_start_month;
+  if (floorStart !== null && floorStart !== '' && !validMonth(floorStart)) {
+    throw new Error('min_commit_start_month must be YYYY-MM');
+  }
+  if (!floorStart) floorStart = null;
+  // A floor without a start month starts this month, so turning it on never
+  // back-bills closed months.
+  if (floorGb > 0 && !floorStart) floorStart = nowYearMonth();
   db.prepare(`
     INSERT INTO scene_costs
-      (provider, scene, platform_cost_ratio, traffic_unit_price, request_unit_price, domain_unit_price, remark, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))
+      (provider, scene, platform_cost_ratio, traffic_unit_price, request_unit_price, domain_unit_price,
+       min_commit_gb, min_commit_start_month, remark, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))
     ON CONFLICT(provider, scene) DO UPDATE SET
-      platform_cost_ratio = excluded.platform_cost_ratio,
-      traffic_unit_price  = excluded.traffic_unit_price,
-      request_unit_price  = excluded.request_unit_price,
-      domain_unit_price   = excluded.domain_unit_price,
-      remark              = excluded.remark,
-      updated_at          = excluded.updated_at
+      platform_cost_ratio    = excluded.platform_cost_ratio,
+      traffic_unit_price     = excluded.traffic_unit_price,
+      request_unit_price     = excluded.request_unit_price,
+      domain_unit_price      = excluded.domain_unit_price,
+      min_commit_gb          = excluded.min_commit_gb,
+      min_commit_start_month = excluded.min_commit_start_month,
+      remark                 = excluded.remark,
+      updated_at             = excluded.updated_at
   `).run(
     provider,
     scene,
@@ -180,6 +203,8 @@ function setSceneCost(provider, scene, {
     Number(traffic_unit_price || 0),
     Number(request_unit_price || 0),
     Number(domain_unit_price || 0),
+    floorGb,
+    floorStart,
     remark || null,
   );
   return getSceneCost(provider, scene);
@@ -194,6 +219,8 @@ function buildCostMap() {
       traffic:   Number(r.traffic_unit_price || 0),
       request:   Number(r.request_unit_price || 0),
       domain:    Number(r.domain_unit_price || 0),
+      floor:     Number(r.min_commit_gb || 0),
+      floorStart: validMonth(r.min_commit_start_month),
     });
   }
   return map;
@@ -204,7 +231,7 @@ function buildCostMap() {
 function resolveCost(cm, provider, scene) {
   return cm.get(`${provider}|${scene}`)
       || cm.get(`${provider}|download`)
-      || { platform: 0, traffic: 0, request: 0, domain: 0 };
+      || { platform: 0, traffic: 0, request: 0, domain: 0, floor: 0, floorStart: null };
 }
 
 // =====================================================
@@ -364,6 +391,141 @@ function planCostOf(alloc, customerId, month) {
 }
 
 // =====================================================
+// Cost-side monthly traffic floor (流量保底)
+//
+//   scene_costs.min_commit_gb / min_commit_start_month, per (provider, scene).
+//
+//   For every month >= min_commit_start_month the upstream platform bills us
+//   for max(floor, actual_month_traffic) instead of the raw traffic. The
+//   EXTRA cost over the plain traffic×price line is
+//       uplift(m) = max(0, floor - combo_traffic(m)) * traffic_unit_price
+//   and is shared across the customers of the combo in that month pro rata to
+//   their own traffic (split evenly when the whole combo was idle).
+//
+//   Per-month traffic cost of a customer is therefore
+//       month_traffic_gb * traffic_unit_price + uplift share
+//   so `total_traffic_fee` = base traffic fee + floor uplift everywhere, and
+//   the numbers always add up to the floor-billed amount.
+//
+//   A floor never applies to a month in which the combo had no traffic at all
+//   AND which precedes every usage month — i.e. configuring a floor cannot
+//   invent charges for periods before the platform was actually in use.
+// =====================================================
+
+/**
+ * Build the monthly floor uplift per customer.
+ * @returns {{
+ *   perCust:  Map<number, Map<string, number>>,  customerId -> (month -> uplift USDT)
+ *   perCombo: Map<string, Map<string, number>>,  `${provider}|${scene}` -> (month -> uplift USDT)
+ *   perMonth: Map<string, number>,               month -> uplift USDT (all combos)
+ * }}
+ */
+function buildTrafficFloorAlloc() {
+  const perCust  = new Map();
+  const perCombo = new Map();
+  const perMonth = new Map();
+  const floors = db.prepare(`
+    SELECT provider, scene, traffic_unit_price, min_commit_gb, min_commit_start_month
+    FROM scene_costs WHERE min_commit_gb > 0
+  `).all().filter(r => Number(r.traffic_unit_price || 0) > 0);
+  if (!floors.length) return { perCust, perCombo, perMonth };
+
+  const rowMonth = new Map(floors.map(r => [`${r.provider}|${r.scene}`, r]));
+  const customers = db.prepare(`
+    SELECT id, provider, scene, status, created_at, terminated_at FROM customers
+  `).all();
+
+  // customerId -> (month -> traffic GB), plus the combo's monthly total.
+  const custMonth = new Map();
+  const comboMonth = new Map();   // `${provider}|${scene}|${month}` -> GB
+  for (const r of db.prepare(`
+    SELECT customer_id, substr(usage_date, 1, 7) AS m,
+           COALESCE(SUM(traffic_gb), 0) AS gb
+    FROM usage_records GROUP BY customer_id, m
+  `).all()) {
+    const c = customers.find(x => x.id === r.customer_id);   // small N, fine
+    if (!c) continue;
+    const key = `${c.provider}|${c.scene || 'download'}`;
+    if (!rowMonth.has(key)) continue;
+    if (!custMonth.has(c.id)) custMonth.set(c.id, new Map());
+    custMonth.get(c.id).set(r.m, Number(r.gb || 0));
+    const ck = `${key}|${r.m}`;
+    comboMonth.set(ck, (comboMonth.get(ck) || 0) + Number(r.gb || 0));
+  }
+
+  const now = nowYearMonth();
+  for (const f of floors) {
+    const key   = `${f.provider}|${f.scene}`;
+    const floor = Number(f.min_commit_gb || 0);
+    const price = Number(f.traffic_unit_price || 0);
+    const members = customers.filter(c =>
+      c.provider === f.provider && (c.scene || 'download') === f.scene);
+    if (!members.length) continue;
+
+    // First chargeable month: max(effective month, first month with traffic
+    // anywhere in this combo) — no phantom floors before the combo existed.
+    let firstTraffic = null;
+    for (const m of comboMonth.keys()) {
+      const [p, s, mm] = m.split('|');
+      if (p === f.provider && s === f.scene && (firstTraffic === null || mm < firstTraffic)) {
+        firstTraffic = mm;
+      }
+    }
+    const start = validMonth(f.min_commit_start_month) || firstTraffic || now;
+    const from  = firstTraffic && firstTraffic > start ? firstTraffic : start;
+
+    for (const month of monthRange(from, now)) {
+      const totalGb = Number(comboMonth.get(`${key}|${month}`) || 0);
+      const uplift  = round2(Math.max(0, floor - totalGb) * price);
+      if (uplift <= 0) continue;
+      if (!perCombo.has(key)) perCombo.set(key, new Map());
+      perCombo.get(key).set(month, uplift);
+      perMonth.set(month, round2((perMonth.get(month) || 0) + uplift));
+
+      // Share the uplift pro rata to each member's own traffic that month;
+      // split evenly when the combo was completely idle.
+      const active = members.filter(c => month <= customerEndMonth(c));
+      if (!active.length) continue;
+      for (const c of active) {
+        const gb = Number((custMonth.get(c.id) || new Map()).get(month) || 0);
+        const share = totalGb > 0 ? uplift * (gb / totalGb) : uplift / active.length;
+        if (!perCust.has(c.id)) perCust.set(c.id, new Map());
+        const m = perCust.get(c.id);
+        m.set(month, round2((m.get(month) || 0) + share));
+      }
+    }
+  }
+  return { perCust, perCombo, perMonth };
+}
+
+/** Per-request cache of the floor allocation, keyed on the cost map object. */
+function getFloorAlloc(cm) {
+  if (!cm) return buildTrafficFloorAlloc();
+  if (!cm.__floorAlloc) cm.__floorAlloc = buildTrafficFloorAlloc();
+  return cm.__floorAlloc;
+}
+
+/** A customer's floor uplift for one month, or lifetime (sum) when falsy. */
+function floorUpliftOf(alloc, customerId, month) {
+  const m = alloc.perCust.get(customerId);
+  if (!m) return 0;
+  if (month) return round2(Number(m.get(month) || 0));
+  let s = 0;
+  for (const v of m.values()) s += v;
+  return round2(s);
+}
+
+/** A combo's floor uplift for one month, or lifetime when falsy. */
+function floorUpliftCombo(alloc, provider, scene, month) {
+  const m = alloc.perCombo.get(`${provider}|${scene}`);
+  if (!m) return 0;
+  if (month) return round2(Number(m.get(month) || 0));
+  let s = 0;
+  for (const v of m.values()) s += v;
+  return round2(s);
+}
+
+// =====================================================
 // Provider × scene summary (for overview "by data source" card)
 // =====================================================
 
@@ -412,6 +574,7 @@ function listProviderSummaries(month) {
     FROM customers
   `).all();
   const alloc = getPlanAlloc(cm);
+  const floorAlloc = getFloorAlloc(cm);
 
   const perCust = new Map(); // customerId -> {life,{traffic,requests,domains,amount}, month{...}}
   for (const c of allCustomers) {
@@ -529,7 +692,10 @@ function listProviderSummaries(month) {
     // Revenue = SUM(amount) + Σ(customer peak_domains × customer domain_price) + plan fees
     const lifeRevenue  = Number(life.amount || 0) + Number(life.domainRevenueFee || 0) + life.planRevenue;
     const lifePlatform = lifeRevenue * cost.platform;
-    const lifeResource = lifeTraffic * cost.traffic + lifeRequests * cost.request + lifeDomains * cost.domain + life.planCost;
+    // Traffic cost includes the monthly floor uplift of this combo.
+    const lifeFloorFee = floorUpliftCombo(floorAlloc, provider, scene, null);
+    const lifeResource = lifeTraffic * cost.traffic + lifeFloorFee
+                       + lifeRequests * cost.request + lifeDomains * cost.domain + life.planCost;
 
     const mo = monthMap.get(key) || emptyAgg;
     const mTraffic  = Number(mo.traffic || 0);
@@ -537,7 +703,11 @@ function listProviderSummaries(month) {
     const mDomains  = Number(mo.domains || 0);
     const mRevenue  = Number(mo.amount || 0) + Number(mo.domainRevenueFee || 0) + mo.planRevenue;
     const mPlatform = mRevenue * cost.platform;
-    const mResource = mTraffic * cost.traffic + mRequests * cost.request + mDomains * cost.domain + mo.planCost;
+    const mFloorFee = isAll
+      ? lifeFloorFee
+      : floorUpliftCombo(floorAlloc, provider, scene, m);
+    const mResource = mTraffic * cost.traffic + mFloorFee
+                    + mRequests * cost.request + mDomains * cost.domain + mo.planCost;
 
     out.push({
       provider,
@@ -548,6 +718,8 @@ function listProviderSummaries(month) {
       traffic_unit_price:   cost.traffic,
       request_unit_price:   cost.request,
       domain_unit_price:    cost.domain,
+      min_commit_gb:        cost.floor,
+      min_commit_start_month: cost.floorStart,
       // current period: month or 'all'
       month: isAll ? 'all' : m,
       month_traffic_gb:     round4(mTraffic),
@@ -555,7 +727,8 @@ function listProviderSummaries(month) {
       month_domain_count:   round2(mDomains),
       month_revenue:        round2(mRevenue),
       month_platform_cost:  round2(mPlatform),
-      month_traffic_fee:    round2(mTraffic * cost.traffic),
+      month_traffic_fee:    round2(mTraffic * cost.traffic + mFloorFee),
+      month_traffic_floor_fee: round2(mFloorFee),
       month_request_fee:    round2(mRequests * cost.request),
       month_domain_fee:     round2(mDomains * cost.domain),
       month_plan_revenue:   round2(mo.planRevenue),
@@ -569,7 +742,8 @@ function listProviderSummaries(month) {
       total_domain_count:   round2(lifeDomains),
       total_revenue:        round2(lifeRevenue),
       total_platform_cost:  round2(lifePlatform),
-      total_traffic_fee:    round2(lifeTraffic * cost.traffic),
+      total_traffic_fee:    round2(lifeTraffic * cost.traffic + lifeFloorFee),
+      total_traffic_floor_fee: round2(lifeFloorFee),
       total_request_fee:    round2(lifeRequests * cost.request),
       total_domain_fee:     round2(lifeDomains * cost.domain),
       total_plan_revenue:   round2(life.planRevenue),
@@ -709,8 +883,9 @@ function getCustomerStats(customerId, costMap) {
     + totalPlanRevenue
   );
 
-  // Cost side (three-mode + platform plan share).
-  const totalTrafficCost  = round2(totalTraffic  * cost.traffic);
+  // Cost side (three-mode + floor uplift + platform plan share).
+  const totalFloorCost    = round2(floorUpliftOf(getFloorAlloc(cm), customerId, null));
+  const totalTrafficCost  = round2(totalTraffic  * cost.traffic + totalFloorCost);
   const totalRequestCost  = round2(totalRequests * cost.request);
   const totalDomainCost   = round2(totalDomains  * cost.domain);
   const totalResource     = round2(totalTrafficCost + totalRequestCost + totalDomainCost + totalPlanCost);
@@ -728,6 +903,8 @@ function getCustomerStats(customerId, costMap) {
     totalPlatformCost: totalPlatform,
     // Cost-side fee decomposition (matches resource-cost formula).
     totalTrafficFee:   totalTrafficCost,
+    // 流量保底补差 (already inside totalTrafficFee).
+    totalTrafficFloorFee: totalFloorCost,
     totalRequestFee:   totalRequestCost,
     totalDomainFee:    totalDomainCost,
     // Revenue-side domain fee (customer price × peak domains), kept
@@ -780,6 +957,7 @@ function getCustomerMonthlyUsage(customerId, month, costMap) {
   const cost = resolveCost(cm, c && c.provider, c && (c.scene || 'download'));
   const priceDomain = c ? Number(c.unit_price_domain || 0) : 0;
   const alloc = getPlanAlloc(cm);
+  const floorAlloc = getFloorAlloc(cm);
 
   let sql = `
     SELECT substr(usage_date, 1, 7)  AS month,
@@ -857,10 +1035,12 @@ function getCustomerMonthlyUsage(customerId, month, costMap) {
     const trafficRevenueFee = commit ? minCommitFee : rawTrafficFee;
     const planRevenue = round2(planRevenueOf(c, r.month));
     const planCost    = c ? round2(planCostOf(alloc, c.id, r.month)) : 0;
+    // Cost-side floor uplift of the customer's (provider, scene) for the month.
+    const floorFee    = c ? floorUpliftOf(floorAlloc, c.id, r.month) : 0;
     const revenue = round2(trafficRevenueFee + requestFeeSum + domainRevenueFee + planRevenue);
 
     // Cost-side per-axis fees (driven by scene_costs) + platform plan share.
-    const trafficFee = round2(traffic * cost.traffic);
+    const trafficFee = round2(traffic * cost.traffic + floorFee);
     const requestFee = round2(requests * cost.request);
     const domainFee  = round2(domains * cost.domain);
     const resource   = round2(trafficFee + requestFee + domainFee + planCost);
@@ -886,6 +1066,7 @@ function getCustomerMonthlyUsage(customerId, month, costMap) {
       raw_traffic_fee:         round2(rawTrafficFee),
       platform_cost: platform,
       traffic_fee:   trafficFee,
+      traffic_floor_fee: round2(floorFee),   // 流量保底补差（已含在 traffic_fee 内）
       request_fee:   requestFee,
       domain_fee:    domainFee,
       plan_revenue:  planRevenue,             // 套餐月费收入
@@ -924,7 +1105,7 @@ function listCustomersWithStats(month) {
     const priceDomain = Number(c.unit_price_domain || 0);
 
     let monthTraffic, monthRequests, monthDomains, monthRevenue,
-        monthResource, monthPlatform, monthProfit, monthPlanRevenue, monthPlanCost;
+        monthResource, monthPlatform, monthProfit, monthPlanRevenue, monthPlanCost, monthFloorFee;
     if (isAll) {
       // "全区间" mode — current-period numbers are simply the lifetime ones.
       monthTraffic   = s.totalTraffic;
@@ -936,6 +1117,7 @@ function listCustomersWithStats(month) {
       monthProfit    = s.totalGrossProfit;
       monthPlanRevenue = s.totalPlanRevenue;
       monthPlanCost    = s.totalPlanCost;
+      monthFloorFee    = s.totalTrafficFloorFee;
     } else {
       const mr = monthRow.get(c.id, m);
       monthTraffic   = Number(mr.traffic_gb || 0);
@@ -947,9 +1129,10 @@ function listCustomersWithStats(month) {
       const domainRevenueFee  = round2(monthDomains * priceDomain);
       monthPlanRevenue = round2(planRevenueOf(c, m));
       monthPlanCost    = round2(planCostOf(getPlanAlloc(cm), c.id, m));
+      monthFloorFee    = round2(floorUpliftOf(getFloorAlloc(cm), c.id, m));
       monthRevenue    = round2(amountSum + domainRevenueFee + monthPlanRevenue);
-      // Cost side (three-mode + platform plan share).
-      monthResource   = round2(monthTraffic * cost.traffic
+      // Cost side (three-mode + floor uplift + platform plan share).
+      monthResource   = round2(monthTraffic * cost.traffic + monthFloorFee
                             + monthRequests * cost.request
                             + monthDomains  * cost.domain
                             + monthPlanCost);
@@ -966,7 +1149,8 @@ function listCustomersWithStats(month) {
       month_amount:         monthRevenue,
       month_revenue:        monthRevenue,
       month_platform_cost:  monthPlatform,
-      month_traffic_fee:    round2(monthTraffic * cost.traffic),
+      month_traffic_fee:    round2(monthTraffic * cost.traffic + monthFloorFee),
+      month_traffic_floor_fee: monthFloorFee,
       month_request_fee:    round2(monthRequests * cost.request),
       month_domain_fee:     round2(monthDomains * cost.domain),
       month_plan_revenue:   monthPlanRevenue,
@@ -981,6 +1165,7 @@ function listCustomersWithStats(month) {
       total_domain_count:   s.totalDomains,
       total_platform_cost:  s.totalPlatformCost,
       total_traffic_fee:    s.totalTrafficFee,
+      total_traffic_floor_fee: s.totalTrafficFloorFee,
       total_request_fee:    s.totalRequestFee,
       total_domain_fee:     s.totalDomainFee,
       total_plan_revenue:   s.totalPlanRevenue,
@@ -1078,6 +1263,8 @@ module.exports = {
   // platform monthly plan fee (套餐月费成本)
   listProviderCosts,
   setProviderCost,
+  // monthly traffic floor (流量保底)
+  buildTrafficFloorAlloc,
   // misc
   nowYearMonth,
   round2,

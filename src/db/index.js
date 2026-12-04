@@ -132,11 +132,18 @@ function init() {
     --   traffic_unit_price    : USDT / GB  (resource traffic cost)
     --   request_unit_price    : USDT / 万次 request (resource request cost)
     --   domain_unit_price     : USDT / 域名 (resource domain cost)
+    --   min_commit_gb         : monthly traffic floor (GB) billed to us by the
+    --                           upstream platform. 0 disables it.
+    --   min_commit_start_month: first month (YYYY-MM) the floor applies.
     --
     -- Resource cost (per aggregate) is the SUM of three parts:
     --   traffic_fee = traffic_gb   * traffic_unit_price
     --   request_fee = request_count * request_unit_price
     --   domain_fee  = domain_count  * domain_unit_price
+    -- With a traffic floor, traffic_fee is computed MONTH BY MONTH as
+    --   SUM over months of max(min_commit_gb, month_traffic_gb) * traffic_unit_price
+    -- (see stats.js → buildTrafficFloorAlloc), so a low-traffic month is
+    -- still billed at the floor.
     -- Total resource cost = traffic_fee + request_fee + domain_fee.
     -- Total cost = platform_cost (revenue * ratio) + resource_cost.
     -- ===========================
@@ -366,6 +373,14 @@ function init() {
   // current month (or the termination month). 0 disables it.
   ensureColumn('customers', 'plan_monthly_fee',     `REAL NOT NULL DEFAULT 0`);
   ensureColumn('customers', 'plan_fee_start_month', `TEXT`);
+
+  // Cost-side monthly traffic floor (流量保底) per (provider, scene).
+  //   min_commit_gb          : GB / month paid to the upstream platform even
+  //                            when actual traffic is lower. 0 disables it.
+  //   min_commit_start_month : first month (YYYY-MM) the floor applies.
+  // Billed per month as max(floor, actual_month_traffic) * traffic_unit_price.
+  ensureColumn('scene_costs', 'min_commit_gb',          `REAL NOT NULL DEFAULT 0`);
+  ensureColumn('scene_costs', 'min_commit_start_month', `TEXT`);
 
   // Make sure every (provider, scene) combo has a cost row (zeros until configured).
   const seedSceneCost = db.prepare(`

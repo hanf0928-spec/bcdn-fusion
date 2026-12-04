@@ -138,6 +138,7 @@ router.get('/customers/:id', (req, res) => {
     total_domain_count:   s.totalDomains,
     total_platform_cost:  s.totalPlatformCost,
     total_traffic_fee:    s.totalTrafficFee,
+    total_traffic_floor_fee: s.totalTrafficFloorFee,  // 流量保底补差（含在流量费内）
     total_request_fee:    s.totalRequestFee,
     total_domain_fee:     s.totalDomainFee,
     total_plan_revenue:   s.totalPlanRevenue,   // 套餐月费收入
@@ -1219,6 +1220,8 @@ router.get('/scene-costs', (req, res) => {
 //   traffic_unit_price:  USDT / GB,
 //   request_unit_price:  USDT / 万次 request,
 //   domain_unit_price:   USDT / 域名,
+//   min_commit_gb:       GB / 月 流量保底 (0 = 关闭),
+//   min_commit_start_month: 'YYYY-MM' 生效月份 (null / 省略 = 沿用现值),
 //   remark?
 // }
 router.put('/scene-costs/:provider/:scene', (req, res) => {
@@ -1226,17 +1229,23 @@ router.put('/scene-costs/:provider/:scene', (req, res) => {
   const scene    = String(req.params.scene || '').trim();
   if (!provider) return fail(res, 400, 'provider is required');
   if (!scene)    return fail(res, 400, 'scene is required');
+  let floorStartIn;
+  try {
+    floorStartIn = normMonthField(req.body?.min_commit_start_month, 'min_commit_start_month');
+  } catch (e) { return fail(res, 400, e.message); }
   try {
     const row = stats.setSceneCost(provider, scene, {
       platform_cost_ratio:  num(req.body?.platform_cost_ratio, 0),
       traffic_unit_price:   num(req.body?.traffic_unit_price, 0),
       request_unit_price:   num(req.body?.request_unit_price, 0),
       domain_unit_price:    num(req.body?.domain_unit_price, 0),
+      min_commit_gb:        req.body?.min_commit_gb === undefined ? 0 : num(req.body.min_commit_gb, 0),
+      min_commit_start_month: floorStartIn,
       remark: req.body?.remark || null,
     });
     ok(res, row);
   } catch (e) {
-    fail(res, 500, e.message);
+    fail(res, 400, e.message);
   }
 });
 
