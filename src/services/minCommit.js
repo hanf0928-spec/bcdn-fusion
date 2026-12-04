@@ -224,6 +224,86 @@ function backfillFinal(customerId) {
 }
 
 /**
+ * Re-settle everything for one customer using its CURRENT settings.
+ *
+ * Used by "重算账单" (POST /customers/:id/recompute): a manual recompute means
+ * "重新加载客户全部设置（含保底配置），按当前配置把账单全部算一遍", so:
+ *   1. the customer row is re-read from the DB first (no caller-supplied
+ *      values ever take part — the settings always come from storage);
+ *   2. a disabled commitment (min_commit_gb <= 0) DELETES every settlement row
+ *      of that customer, otherwise the old fees would keep feeding revenue;
+ *   3. settlements before the (possibly moved) start month are deleted;
+ *   4. every month that already had a settlement is re-settled in its own
+ *      mode ('final' stays final, 'mid' stays a preview);
+ *   5. closed months inside the floor window that have no 'final' row are
+ *      back-filled, so turning the floor on for past months bills them.
+ *
+ * Terminated customers are skipped: their bills are settled and refunded.
+ *
+ * @returns {{ customer: object, skipped: boolean, deleted: number,
+ *             resettled: number, backfilled: number, months: string[] }}
+ */
+function resettleAll(customerId) {
+  const c = db.prepare(`
+    SELECT id, name, status, min_commit_gb, min_commit_start_month,
+           unit_price_traffic, unit_price
+    FROM customers WHERE id = ?
+  `).get(customerId);
+  if (!c) return { customer: null, skipped: true, deleted: 0, resettled: 0, backfilled: 0, months: [] };
+  if (c.status === 'terminated') {
+    return { customer: c, skipped: true, deleted: 0, resettled: 0, backfilled: 0, months: [] };
+  }
+
+  const commit = Number(c.min_commit_gb || 0);
+  const start  = isValidMonth(c.min_commit_start_month) ? c.min_commit_start_month : null;
+
+  // 1) Floor switched off → drop every settlement, revenue falls back to raw
+  //    traffic fees (see stats.js).
+  if (commit <= 0) {
+    const r = db.prepare(`DELETE FROM min_commit_records WHERE customer_id = ?`).run(customerId);
+    return { customer: c, skipped: false, deleted: r.changes, resettled: 0, backfilled: 0, months: [] };
+  }
+
+  // 2) Months that fell before a (moved) start month are no longer billable.
+  let deleted = 0;
+  if (start) {
+    deleted += db.prepare(`
+      DELETE FROM min_commit_records WHERE customer_id = ? AND month < ?
+    `).run(customerId, start).changes;
+  }
+
+  // 3) Re-settle every month that already carried a settlement, in its own
+  //    mode, using the freshly loaded config + current usage.
+  const existing = db.prepare(`
+    SELECT DISTINCT month, mode FROM min_commit_records WHERE customer_id = ?
+  `).all(customerId);
+  let resettled = 0;
+  const months = new Set();
+  for (const e of existing) {
+    try {
+      // Drop first so a month that is no longer eligible leaves nothing behind.
+      db.prepare(`DELETE FROM min_commit_records WHERE customer_id = ? AND month = ? AND mode = ?`)
+        .run(customerId, e.month, e.mode);
+      const out = settleForMonth(customerId, e.month, e.mode);
+      if (out) { resettled++; months.add(e.month); }
+    } catch (_) { /* unparseable legacy month — ignore */ }
+  }
+
+  // 4) Closed months inside the window with no 'final' row yet.
+  const back = backfillFinal(customerId);
+  for (const b of back) months.add(b.month);
+
+  return {
+    customer: c,
+    skipped: false,
+    deleted,
+    resettled,
+    backfilled: back.length,
+    months: [...months].sort(),
+  };
+}
+
+/**
  * Fetch min-commit settlements for one customer. Optionally filter by
  * month. Returned rows are ordered by month desc, mode desc so 'final'
  * shows above 'mid' for the same month.
@@ -262,6 +342,7 @@ module.exports = {
   settleForMonth,
   settleAll,
   backfillFinal,
+  resettleAll,
   listForCustomer,
   feeMapByMonth,
   currentMonth,

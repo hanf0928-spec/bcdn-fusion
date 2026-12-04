@@ -1188,10 +1188,24 @@ async function syncCustomer(id) {
 }
 
 async function recomputeCustomer(id) {
-  if (!confirm('将按当前单价重算该客户全部历史账单与余额，确定继续？')) return;
+  if (!confirm('将重新加载该客户的全部设置（含套餐月费、保底流量与生效月份），按当前配置重算全部历史账单、保底结算与余额，确定继续？')) return;
   try {
     const r = await API.post(`/api/customers/${id}/recompute`, {});
-    UI.toast(`已重算 ${r.rows} 条记录`);
+    const mc = r.min_commit || {};
+    const parts = [`已重算 ${r.rows} 条用量`];
+    if (Number(mc.deleted || 0) > 0)   parts.push(`清理保底记录 ${mc.deleted} 条`);
+    if (Number(mc.resettled || 0) > 0) parts.push(`保底重算 ${mc.resettled} 条`);
+    if (Number(mc.backfilled || 0) > 0) parts.push(`补结算 ${mc.backfilled} 个月`);
+    UI.toast(parts.join('，'));
+    // Overwrite the cached customer row with the settings the server just
+    // reloaded, then re-render so the form/config panels show current values.
+    if (r.customer) {
+      const i = state.customers.findIndex(x => x.id === id);
+      if (i >= 0) state.customers[i] = { ...state.customers[i], ...r.customer };
+      if (state.detail && state.detail.c && state.detail.c.id === id) {
+        state.detail.c = { ...state.detail.c, ...r.customer };
+      }
+    }
     await reloadAndRender();
   } catch (e) { UI.toast('重算失败：' + e.message, 'error'); }
 }

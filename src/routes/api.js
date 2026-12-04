@@ -464,14 +464,45 @@ router.delete('/customers/:id', (req, res) => {
   ok(res, { id, deleted_usage_records: result.usage, deleted_recharges: result.recharges });
 });
 
-// Recompute usage_records.amount for ONE customer using current unit_price
+// Recompute one customer's whole bill using its CURRENT settings.
+//
+// "重算" always re-reads the customer row from the DB (all pricing knobs,
+// traffic calibration, min-commit floor + start month, plan fee), so a stale
+// browser form can never leak into the result. Steps:
+//   1. re-stamp every usage_records row (price snapshots + per-axis fees);
+//   2. re-settle the min-commit floor (delete switched-off / out-of-window
+//      rows, re-settle existing months, back-fill missing closed months);
+//   3. return the reloaded settings + refreshed stats so the UI can redraw.
 router.post('/customers/:id/recompute', (req, res) => {
   const id = num(req.params.id);
   const c = db.prepare(`SELECT id, status FROM customers WHERE id = ?`).get(id);
   if (!c) return fail(res, 404, 'customer not found');
   if (c.status === 'terminated') return fail(res, 400, '客户已清退，账单已结清，不能重算');
-  const r = stats.recomputeUsageAmounts(id);
-  ok(res, r);
+
+  let usage = null;
+  let commit = null;
+  try {
+    usage  = stats.recomputeUsageAmounts(id);
+    commit = minCommit.resettleAll(id);
+  } catch (e) {
+    return fail(res, 500, e.message);
+  }
+
+  // Reload the FULL customer row AFTER recalculating, so the client can
+  // refresh every setting (including the floor config) from one response.
+  const fresh = db.prepare(`SELECT * FROM customers WHERE id = ?`).get(id);
+
+  ok(res, {
+    id,
+    rows: usage.rows,                      // usage rows re-stamped
+    min_commit: {
+      deleted:    commit.deleted,
+      resettled:  commit.resettled,
+      backfilled: commit.backfilled,
+      months:     commit.months,
+    },
+    customer: shapeCustomer(fresh),
+  });
 });
 
 // Recompute usage_records.amount for ALL customers (terminated customers
@@ -479,8 +510,12 @@ router.post('/customers/:id/recompute', (req, res) => {
 router.post('/recompute/all', (req, res) => {
   const ids = db.prepare(`SELECT id FROM customers WHERE status <> 'terminated'`).all();
   let rows = 0;
-  for (const { id } of ids) rows += stats.recomputeUsageAmounts(id).rows;
-  ok(res, { customers: ids.length, rows });
+  let settled = 0;
+  for (const { id } of ids) {
+    rows += stats.recomputeUsageAmounts(id).rows;
+    settled += minCommit.resettleAll(id).resettled;
+  }
+  ok(res, { customers: ids.length, rows, min_commit_resettled: settled });
 });
 
 // =====================================================
