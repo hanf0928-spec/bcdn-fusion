@@ -471,7 +471,8 @@ router.delete('/customers/:id', (req, res) => {
 // browser form can never leak into the result. Steps:
 //   1. re-stamp every usage_records row (price snapshots + per-axis fees);
 //   2. re-settle the min-commit floor (delete switched-off / out-of-window
-//      rows, re-settle existing months, back-fill missing closed months);
+//      rows, re-settle existing months, back-fill missing closed months,
+//      add the current month's 1st-of-month preview if missing);
 //   3. return the reloaded settings + refreshed stats so the UI can redraw.
 router.post('/customers/:id/recompute', (req, res) => {
   const id = num(req.params.id);
@@ -499,6 +500,7 @@ router.post('/customers/:id/recompute', (req, res) => {
       deleted:    commit.deleted,
       resettled:  commit.resettled,
       backfilled: commit.backfilled,
+      previewed:  commit.previewed,
       months:     commit.months,
     },
     customer: shapeCustomer(fresh),

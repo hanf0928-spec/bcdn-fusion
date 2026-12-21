@@ -236,12 +236,15 @@ function backfillFinal(customerId) {
  *   4. every month that already had a settlement is re-settled in its own
  *      mode ('final' stays final, 'mid' stays a preview);
  *   5. closed months inside the floor window that have no 'final' row are
- *      back-filled, so turning the floor on for past months bills them.
+ *      back-filled, so turning the floor on for past months bills them;
+ *   6. the CURRENT month gets a 'mid' preview settlement if it has no row
+ *      yet, so the floor is counted from the 1st of every month.
  *
  * Terminated customers are skipped: their bills are settled and refunded.
  *
  * @returns {{ customer: object, skipped: boolean, deleted: number,
- *             resettled: number, backfilled: number, months: string[] }}
+ *             resettled: number, backfilled: number, previewed: number,
+ *             months: string[] }}
  */
 function resettleAll(customerId) {
   const c = db.prepare(`
@@ -249,9 +252,9 @@ function resettleAll(customerId) {
            unit_price_traffic, unit_price
     FROM customers WHERE id = ?
   `).get(customerId);
-  if (!c) return { customer: null, skipped: true, deleted: 0, resettled: 0, backfilled: 0, months: [] };
+  if (!c) return { customer: null, skipped: true, deleted: 0, resettled: 0, backfilled: 0, previewed: 0, months: [] };
   if (c.status === 'terminated') {
-    return { customer: c, skipped: true, deleted: 0, resettled: 0, backfilled: 0, months: [] };
+    return { customer: c, skipped: true, deleted: 0, resettled: 0, backfilled: 0, previewed: 0, months: [] };
   }
 
   const commit = Number(c.min_commit_gb || 0);
@@ -261,7 +264,7 @@ function resettleAll(customerId) {
   //    traffic fees (see stats.js).
   if (commit <= 0) {
     const r = db.prepare(`DELETE FROM min_commit_records WHERE customer_id = ?`).run(customerId);
-    return { customer: c, skipped: false, deleted: r.changes, resettled: 0, backfilled: 0, months: [] };
+    return { customer: c, skipped: false, deleted: r.changes, resettled: 0, backfilled: 0, previewed: 0, months: [] };
   }
 
   // 2) Months that fell before a (moved) start month are no longer billable.
@@ -293,12 +296,27 @@ function resettleAll(customerId) {
   const back = backfillFinal(customerId);
   for (const b of back) months.add(b.month);
 
+  // 5) Current month: the floor is charged from the 1st of each month, so if
+  //    the 1st-of-month preview ('mid') for the current month hasn't been
+  //    generated yet, add it here. Existing rows (mid or final) were already
+  //    re-settled in step 3 and are left untouched.
+  let previewed = 0;
+  const cur = currentMonth();
+  const hasCur = db.prepare(`
+    SELECT 1 FROM min_commit_records WHERE customer_id = ? AND month = ?
+  `).get(customerId, cur);
+  if (!hasCur) {
+    const r = settleForMonth(customerId, cur, 'mid');
+    if (r) { previewed++; months.add(cur); }
+  }
+
   return {
     customer: c,
     skipped: false,
     deleted,
     resettled,
     backfilled: back.length,
+    previewed,
     months: [...months].sort(),
   };
 }

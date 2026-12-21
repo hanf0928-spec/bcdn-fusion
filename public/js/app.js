@@ -1196,6 +1196,7 @@ async function recomputeCustomer(id) {
     if (Number(mc.deleted || 0) > 0)   parts.push(`清理保底记录 ${mc.deleted} 条`);
     if (Number(mc.resettled || 0) > 0) parts.push(`保底重算 ${mc.resettled} 条`);
     if (Number(mc.backfilled || 0) > 0) parts.push(`补结算 ${mc.backfilled} 个月`);
+    if (Number(mc.previewed || 0) > 0) parts.push(`当月保底预结算 ${mc.previewed} 条`);
     UI.toast(parts.join('，'));
     // Overwrite the cached customer row with the settings the server just
     // reloaded, then re-render so the form/config panels show current values.
