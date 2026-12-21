@@ -12,7 +12,7 @@
  *     so moving the start month later takes effect immediately.
  *     NULL = no restriction (charged from whichever month gets settled).
  *   - Two scheduled settlements per month:
- *       * mode='mid'   : fires on the 28th of the current month.
+ *       * mode='mid'   : fires on the 1st of the current month.
  *                        Settles the CURRENT month using the
  *                        traffic accumulated so far. This is a
  *                        preview / informational settlement — the
@@ -188,7 +188,7 @@ function nextMonth(ym) {
  * Back-fill FINAL settlements for months that are already closed.
  *
  * Called after a customer's commit / start month is saved. The cron only
- * ever settles "previous month" (1st) and "current month" (28th), so when
+ * ever settles "previous month" (1st) and "current month" (1st), so when
  * an operator sets a start month in the past, the closed months between
  * [start, previous month] would otherwise never be charged.
  *

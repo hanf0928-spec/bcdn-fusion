@@ -166,7 +166,7 @@ function init() {
     -- commitment (only meaningful when scene = 'cn2' and
     -- customers.min_commit_gb > 0).
     --
-    --   mode = 'mid'    : intra-month settlement (fires on the 28th)
+    --   mode = 'mid'    : intra-month settlement (fires on the 1st)
     --   mode = 'final'  : final settlement of the previous month
     --                     (fires on the 1st of the next month) — this is
     --                     the row that ACTUALLY contributes to revenue.
@@ -340,7 +340,7 @@ function init() {
   // the min-commit scheduler bills the customer's monthly traffic at
   // max(commit, actual). 0 (default) disables the mechanism.
   // See services/minCommit.js for the settlement logic and server.js for
-  // the two cron slots (28th intra-month + 1st final settlement).
+  // the two cron slots (1st intra-month + 1st final settlement).
   ensureColumn('customers', 'min_commit_gb',                `REAL NOT NULL DEFAULT 0`);
   // First month (YYYY-MM) the min-commit floor is charged. NULL = no
   // restriction. Applies to every scene (download / vod / cn2).

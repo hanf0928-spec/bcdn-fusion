@@ -995,7 +995,7 @@ function getCustomerMonthlyUsage(customerId, month, costMap) {
   // services/minCommit.js), it replaces the raw traffic-fee portion of
   // monthly revenue. Priority: 'final' (locked settlement) overrides
   // 'mid' (preview settlement) so the same month can carry a preview
-  // number from the 28th until the 1st-of-next-month cron replaces it
+  // number from the 1st until the 1st-of-next-month cron replaces it
   // with the definitive value. Months before min_commit_start_month are
   // ignored.
   const commitByMonth = new Map();

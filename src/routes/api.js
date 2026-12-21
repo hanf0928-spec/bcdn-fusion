@@ -773,7 +773,7 @@ router.post('/customers/:id/esa/resolve-tag', async (req, res) => {
 // Monthly minimum-traffic commitment settlement (all scenes)
 //
 //   Two scheduled runs per month (see src/server.js cron):
-//     - 28th : mode='mid'   → settles the current month (preview)
+//     - 1st  : mode='mid'   → settles the current month (preview)
 //     - 1st  : mode='final' → settles the previous month (locked-in)
 //
 //   These endpoints let operators inspect the settled rows and

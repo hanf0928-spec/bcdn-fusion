@@ -88,13 +88,13 @@ if (cron.validate(syncCron)) {
 //
 // Business rule: for every customer with min_commit_gb > 0 (any scene),
 // skipping months before its min_commit_start_month,
-//   - on the 28th of each month  → settle CURRENT month (mode='mid')
-//   - on the 1st  of each month  → settle PREVIOUS month (mode='final')
+//   - on the 1st of each month  → settle CURRENT month (mode='mid')
+//   - on the 1st of each month  → settle PREVIOUS month (mode='final')
 //
 // Both cron expressions are overridable via env; defaults fire at 03:00
 // server-local so they land after the last hourly sync of the day.
 // =====================================================
-const midCommitCron = process.env.MIN_COMMIT_MID_CRON || '0 3 28 * *';
+const midCommitCron = process.env.MIN_COMMIT_MID_CRON || '0 3 1 * *';
 if (cron.validate(midCommitCron)) {
   cron.schedule(midCommitCron, () => {
     try {
