@@ -370,7 +370,7 @@ function overviewRow(c) {
       <td class="px-4 py-4">${providerBadge} ${sceneBadge}</td>
       <td class="px-4 py-4 text-right num">${fmt.priceTriple(c)}</td>
       <td class="px-4 py-4 text-right num">${fmt.traffic(c.month_traffic_gb)}</td>
-      <td class="px-4 py-4 text-right num">$ ${fmt.money(monthRevenue)}</td>
+      <td class="px-4 py-4 text-right num"${Number(c.month_min_commit_fee || 0) > 0 ? ` title="含保底计费 $ ${fmt.money(c.month_min_commit_fee)}（${c.month_min_commit_mode==='final'?'最终结算':'预结算'}）"` : ''}>$ ${fmt.money(monthRevenue)}</td>
       <td class="px-4 py-4 text-right num text-slate-500">$ ${fmt.money(c.month_platform_cost)}</td>
       <td class="px-4 py-4 text-right num text-slate-500">$ ${fmt.money(c.month_resource_cost)}</td>
       <td class="px-4 py-4 text-right num font-semibold ${profitClass}">$ ${fmt.money(monthProfit)}</td>

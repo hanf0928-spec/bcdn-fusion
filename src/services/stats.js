@@ -576,6 +576,8 @@ function listProviderSummaries(month) {
   const alloc = getPlanAlloc(cm);
   const floorAlloc = getFloorAlloc(cm);
 
+  const commitAll  = minCommitRowsByCustomer(null);
+  const commitMonth = isAll ? null : minCommitRowsByCustomer(m);
   const perCust = new Map(); // customerId -> {life,{traffic,requests,domains,amount}, month{...}}
   for (const c of allCustomers) {
     perCust.set(c.id, {
@@ -588,7 +590,27 @@ function listProviderSummaries(month) {
       planCostMonth:    isAll ? planCostOf(alloc, c.id, null) : planCostOf(alloc, c.id, m),
       life:  { traffic: 0, requests: 0, domains: 0, amount: 0 },
       month: { traffic: 0, requests: 0, domains: 0, amount: 0 },
+      minAdjustLife: 0,
+      minAdjustMonth: 0,
     });
+  }
+
+  // Min-commit floor overlay (same rule as getCustomerStats /
+  // getCustomerMonthlyUsage): for each settled month, the floor fee replaces
+  // that month's raw traffic-fee portion of revenue.
+  for (const [cid, p] of perCust) {
+    const monthsAll = commitAll.get(cid);
+    if (monthsAll) {
+      for (const [mo, cr] of monthsAll) {
+        const ov = minCommitMonthOverlay(cid, mo, cr);
+        if (ov) p.minAdjustLife += ov.fee - ov.displaced;
+      }
+    }
+    if (!isAll) {
+      const cr = commitMonth && commitMonth.get(cid) ? commitMonth.get(cid).get(m) : null;
+      const ov = minCommitMonthOverlay(cid, m, cr);
+      if (ov) p.minAdjustMonth = ov.fee - ov.displaced;
+    }
   }
 
   // Lifetime per-customer aggregate: domain = MAX, rest = SUM.
@@ -642,7 +664,7 @@ function listProviderSummaries(month) {
   const lifeMap  = new Map();   // key -> { traffic, requests, domains, amount, domainRevenueFee, planRevenue, planCost }
   const monthMap = new Map();
   const ensure = (mp, key) => {
-    if (!mp.has(key)) mp.set(key, { traffic: 0, requests: 0, domains: 0, amount: 0, domainRevenueFee: 0, planRevenue: 0, planCost: 0 });
+    if (!mp.has(key)) mp.set(key, { traffic: 0, requests: 0, domains: 0, amount: 0, domainRevenueFee: 0, planRevenue: 0, planCost: 0, minAdjust: 0 });
     return mp.get(key);
   };
   for (const [, p] of perCust) {
@@ -655,6 +677,7 @@ function listProviderSummaries(month) {
     L.domainRevenueFee += p.life.domains * p.priceDomain;
     L.planRevenue += p.planRevenueLife;
     L.planCost    += p.planCostLife;
+    L.minAdjust   += p.minAdjustLife;
     const M = ensure(monthMap, key);
     M.planRevenue += p.planRevenueMonth;
     M.planCost    += p.planCostMonth;
@@ -665,12 +688,14 @@ function listProviderSummaries(month) {
       M.domains  += p.life.domains;
       M.amount   += p.life.amount;
       M.domainRevenueFee += p.life.domains * p.priceDomain;
+      M.minAdjust += p.minAdjustLife;
     } else {
       M.traffic  += p.month.traffic;
       M.requests += p.month.requests;
       M.domains  += p.month.domains;
       M.amount   += p.month.amount;
       M.domainRevenueFee += p.month.domains * p.priceDomain;
+      M.minAdjust += p.minAdjustMonth;
     }
   }
 
@@ -679,7 +704,7 @@ function listProviderSummaries(month) {
   for (const r of listSceneCosts(false)) combos.add(`${r.provider}|${r.scene}`);
   for (const r of cntRows) combos.add(`${r.provider}|${r.scene}`);
 
-  const emptyAgg = { traffic: 0, requests: 0, domains: 0, amount: 0, domainRevenueFee: 0, planRevenue: 0, planCost: 0 };
+  const emptyAgg = { traffic: 0, requests: 0, domains: 0, amount: 0, domainRevenueFee: 0, planRevenue: 0, planCost: 0, minAdjust: 0 };
   const out = [];
   for (const key of combos) {
     const [provider, scene] = key.split('|');
@@ -690,7 +715,7 @@ function listProviderSummaries(month) {
     const lifeRequests = Number(life.requests || 0);
     const lifeDomains  = Number(life.domains || 0);
     // Revenue = SUM(amount) + Σ(customer peak_domains × customer domain_price) + plan fees
-    const lifeRevenue  = Number(life.amount || 0) + Number(life.domainRevenueFee || 0) + life.planRevenue;
+    const lifeRevenue  = Number(life.amount || 0) + Number(life.domainRevenueFee || 0) + life.planRevenue + Number(life.minAdjust || 0);
     const lifePlatform = lifeRevenue * cost.platform;
     // Traffic cost includes the monthly floor uplift of this combo.
     const lifeFloorFee = floorUpliftCombo(floorAlloc, provider, scene, null);
@@ -701,7 +726,7 @@ function listProviderSummaries(month) {
     const mTraffic  = Number(mo.traffic || 0);
     const mRequests = Number(mo.requests || 0);
     const mDomains  = Number(mo.domains || 0);
-    const mRevenue  = Number(mo.amount || 0) + Number(mo.domainRevenueFee || 0) + mo.planRevenue;
+    const mRevenue  = Number(mo.amount || 0) + Number(mo.domainRevenueFee || 0) + mo.planRevenue + Number(mo.minAdjust || 0);
     const mPlatform = mRevenue * cost.platform;
     const mFloorFee = isAll
       ? lifeFloorFee
@@ -1087,6 +1112,7 @@ function listCustomersWithStats(month) {
   const m = isAll ? null : (month || nowYearMonth());
   const customers = db.prepare(`SELECT * FROM customers ORDER BY id ASC`).all();
   const cm = buildCostMap();
+  const commitMap = isAll ? null : minCommitRowsByCustomer(m);
 
   // NOTE: domain_count is MAX (peak per month, X2 policy); traffic/request are SUM.
   const monthRow = db.prepare(`
@@ -1106,6 +1132,7 @@ function listCustomersWithStats(month) {
 
     let monthTraffic, monthRequests, monthDomains, monthRevenue,
         monthResource, monthPlatform, monthProfit, monthPlanRevenue, monthPlanCost, monthFloorFee;
+    let monthMinCommitFee = 0, monthMinCommitMode = null;
     if (isAll) {
       // "全区间" mode — current-period numbers are simply the lifetime ones.
       monthTraffic   = s.totalTraffic;
@@ -1130,7 +1157,19 @@ function listCustomersWithStats(month) {
       monthPlanRevenue = round2(planRevenueOf(c, m));
       monthPlanCost    = round2(planCostOf(getPlanAlloc(cm), c.id, m));
       monthFloorFee    = round2(floorUpliftOf(getFloorAlloc(cm), c.id, m));
-      monthRevenue    = round2(amountSum + domainRevenueFee + monthPlanRevenue);
+      // Min-commit floor (final > mid) REPLACES the month's raw traffic fee
+      // portion of revenue when a settlement exists for the month — same
+      // rule as getCustomerMonthlyUsage().
+      const commitRow = commitMap && commitMap.get(c.id) ? commitMap.get(c.id).get(m) : null;
+      const overlay = minCommitMonthOverlay(c.id, m, commitRow);
+      if (overlay) {
+        monthMinCommitFee  = overlay.fee;
+        monthMinCommitMode = overlay.mode;
+      }
+      const revenueFromUsage = overlay
+        ? round2(amountSum - overlay.displaced + overlay.fee)
+        : amountSum;
+      monthRevenue    = round2(revenueFromUsage + domainRevenueFee + monthPlanRevenue);
       // Cost side (three-mode + floor uplift + platform plan share).
       monthResource   = round2(monthTraffic * cost.traffic + monthFloorFee
                             + monthRequests * cost.request
@@ -1155,6 +1194,8 @@ function listCustomersWithStats(month) {
       month_domain_fee:     round2(monthDomains * cost.domain),
       month_plan_revenue:   monthPlanRevenue,
       month_plan_cost:      monthPlanCost,
+      month_min_commit_fee:  monthMinCommitFee,
+      month_min_commit_mode: monthMinCommitMode,
       month_resource_cost:  monthResource,
       month_gross_profit:   monthProfit,
       total_recharge:       s.totalRecharge,
@@ -1191,6 +1232,56 @@ function listCustomersWithStats(month) {
 function commitStartMonth(c) {
   const s = c && c.min_commit_start_month;
   return (typeof s === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(s)) ? s : '';
+}
+
+/**
+ * Preferred min-commit settlement row per customer for ONE month (or all
+ * months when `month` is null/falsy), respecting each customer's
+ * min_commit_start_month. 'final' wins over 'mid'.
+ * Returns Map<customer_id, Map<month, row>>.
+ */
+function minCommitRowsByCustomer(month) {
+  const rows = db.prepare(`
+    SELECT r.customer_id, r.month, r.mode, r.fee, r.shortfall_gb,
+           r.min_commit_gb, r.actual_gb, r.unit_price,
+           c.min_commit_start_month
+    FROM min_commit_records r
+    JOIN customers c ON c.id = r.customer_id
+    ${month ? 'WHERE r.month = ?' : ''}
+  `).all(...(month ? [month] : []));
+  const out = new Map();
+  for (const r of rows) {
+    if (r.month < commitStartMonth(r)) continue;
+    let per = out.get(r.customer_id);
+    if (!per) { per = new Map(); out.set(r.customer_id, per); }
+    const prev = per.get(r.month);
+    if (!prev || r.mode === 'final') per.set(r.month, r);
+  }
+  return out;
+}
+
+/**
+ * For one customer + one month, the revenue portion of the min-commit
+ * settlement that REPLACES the raw traffic fee, or null when the month has
+ * no qualifying settlement. Mirrors getCustomerMonthlyUsage():
+ *   rawTrafficFee = SUM(traffic_fee), falling back to amount - request_fee
+ */
+function minCommitMonthOverlay(customerId, month, commitRow) {
+  if (!commitRow) return null;
+  const r = db.prepare(`
+    SELECT COALESCE(SUM(traffic_fee), 0) AS tfee,
+           COALESCE(SUM(request_fee), 0) AS rfee,
+           COALESCE(SUM(amount), 0)      AS amt
+    FROM usage_records
+    WHERE customer_id = ? AND substr(usage_date, 1, 7) = ?
+  `).get(customerId, month);
+  const tfee = Number(r.tfee || 0);
+  const displaced = tfee > 0 ? tfee : Math.max(0, Number(r.amt || 0) - Number(r.rfee || 0));
+  return {
+    fee: round2(Number(commitRow.fee || 0)),
+    displaced: round2(displaced),
+    mode: commitRow.mode,
+  };
 }
 function round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }
 function round4(n) { return Math.round((n + Number.EPSILON) * 10000) / 10000; }
