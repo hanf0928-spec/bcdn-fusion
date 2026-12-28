@@ -48,6 +48,11 @@ input[type=number] { font-variant-numeric: tabular-nums; }
   border-bottom-color: #4f46e5;
   background: #eef2ff;
 }
+/* Drag-and-drop reordering of customer tabs */
+.top-tab[draggable="true"] { user-select: none; }
+.top-tab.dragging { opacity: .4; }
+.top-tab.drop-before { box-shadow: inset 2px 0 0 #4f46e5; }
+.top-tab.drop-after  { box-shadow: inset -2px 0 0 #4f46e5; }
 
 /* Chart container — gives Chart.js a fixed-height parent so that
    `responsive: true, maintainAspectRatio: false` doesn't grow forever. */

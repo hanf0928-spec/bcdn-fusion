@@ -246,6 +246,24 @@ router.post('/customers', (req, res) => {
   }
 });
 
+// Reorder customer tabs. Body: { ids: [customerId, ...] } in display order.
+// Customers missing from `ids` keep their current relative order after the
+// listed ones. Must be registered before PUT /customers/:id.
+router.put('/customers/order', (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number).filter(n => Number.isInteger(n) && n > 0) : null;
+  if (!ids || !ids.length) return fail(res, 400, 'ids must be a non-empty array of customer ids');
+  if (new Set(ids).size !== ids.length) return fail(res, 400, 'ids must not contain duplicates');
+  const rest = db.prepare(`
+    SELECT id FROM customers
+    ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END, sort_order ASC, id ASC
+  `).all().map(r => r.id).filter(id => !ids.includes(id));
+  const upd = db.prepare(`UPDATE customers SET sort_order = ? WHERE id = ?`);
+  db.transaction(() => {
+    [...ids, ...rest].forEach((id, i) => upd.run(i + 1, id));
+  })();
+  ok(res, { order: [...ids, ...rest] });
+});
+
 // Update
 router.put('/customers/:id', (req, res) => {
   const id = num(req.params.id);

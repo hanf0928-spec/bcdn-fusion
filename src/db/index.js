@@ -346,6 +346,10 @@ function init() {
   // restriction. Applies to every scene (download / vod / cn2).
   ensureColumn('customers', 'min_commit_start_month',       `TEXT`);
 
+  // Display order of the customer tabs (drag-and-drop in the UI). 0 = never
+  // ordered yet → listed after the ordered ones, by id (see stats.js).
+  ensureColumn('customers', 'sort_order',                   `INTEGER NOT NULL DEFAULT 0`);
+
   // EO-only: single resource tag (TagKey=TagValue) bound to the customer.
   // When both are present, sync.js asks tag.tencentcloudapi.com /
   // DescribeResourcesByTags (ServiceType='teo', ResourcePrefix='zone') to

@@ -1110,7 +1110,12 @@ function listCustomersWithStats(month) {
   // "all" / 'all' / null  =>  use lifetime numbers as the "current period".
   const isAll = month === 'all' || month === 'ALL';
   const m = isAll ? null : (month || nowYearMonth());
-  const customers = db.prepare(`SELECT * FROM customers ORDER BY id ASC`).all();
+  // Drag-and-drop order first; never-ordered customers (sort_order = 0, e.g.
+  // newly created) follow at the end by id.
+  const customers = db.prepare(`
+    SELECT * FROM customers
+    ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END, sort_order ASC, id ASC
+  `).all();
   const cm = buildCostMap();
   const commitMap = isAll ? null : minCommitRowsByCustomer(m);
 

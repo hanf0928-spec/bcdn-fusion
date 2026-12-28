@@ -201,12 +201,85 @@ function renderTopTabs() {
     ...state.customers.map(c => {
       const active = state.view.type === 'customer' && state.view.id === c.id;
       const low = c.low_balance ? '<span class="ml-1.5 inline-block w-1.5 h-1.5 rounded-full bg-rose-500"></span>' : '';
-      return `<button class="top-tab ${active ? 'active' : ''}" onclick="goCustomer(${c.id})">
+      // <div role=button> instead of <button>: Firefox never starts a drag on buttons.
+      return `<div role="button" tabindex="0" draggable="true" data-cid="${c.id}"
+                   class="top-tab ${active ? 'active' : ''}" title="拖拽可调整顺序"
+                   onclick="goCustomer(${c.id})" onkeydown="if(event.key==='Enter')goCustomer(${c.id})">
         ${fmt.esc(c.name)}${low}
-      </button>`;
+      </div>`;
     }),
   ];
   el.innerHTML = tabs.join('');
+  bindTabDrag(el);
+}
+
+/**
+ * Drag-and-drop reordering of the customer tabs. Listeners are delegated on
+ * the container and bound once; the new order is applied locally right away
+ * and persisted via PUT /api/customers/order (reloaded on failure).
+ */
+function bindTabDrag(el) {
+  if (el.__dragBound) return;
+  el.__dragBound = true;
+  let dragId = null;
+  const clearMarks = () => el.querySelectorAll('.drop-before, .drop-after')
+    .forEach(t => t.classList.remove('drop-before', 'drop-after'));
+  const targetOf = (e) => {
+    const t = e.target.closest('[data-cid]');
+    if (!t || Number(t.dataset.cid) === dragId) return null;
+    const r = t.getBoundingClientRect();
+    return { tab: t, after: e.clientX > r.left + r.width / 2 };
+  };
+
+  el.addEventListener('dragstart', (e) => {
+    const t = e.target.closest('[data-cid]');
+    if (!t) return;
+    dragId = Number(t.dataset.cid);
+    t.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', String(dragId));
+  });
+  el.addEventListener('dragover', (e) => {
+    if (dragId == null) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    clearMarks();
+    const hit = targetOf(e);
+    if (hit) hit.tab.classList.add(hit.after ? 'drop-after' : 'drop-before');
+  });
+  el.addEventListener('dragleave', (e) => {
+    if (!el.contains(e.relatedTarget)) clearMarks();
+  });
+  el.addEventListener('dragend', () => {
+    dragId = null;
+    clearMarks();
+    el.querySelectorAll('.dragging').forEach(t => t.classList.remove('dragging'));
+  });
+  el.addEventListener('drop', async (e) => {
+    if (dragId == null) return;
+    e.preventDefault();
+    const hit = targetOf(e);
+    const moving = dragId;
+    clearMarks();
+    if (!hit) return;
+    const list = state.customers.slice();
+    const from = list.findIndex(c => c.id === moving);
+    if (from < 0) return;
+    const [item] = list.splice(from, 1);
+    let to = list.findIndex(c => c.id === Number(hit.tab.dataset.cid));
+    if (hit.after) to += 1;
+    list.splice(to, 0, item);
+    if (list.every((c, i) => c.id === state.customers[i].id)) return;
+    state.customers = list;
+    renderTopTabs();
+    if (state.view.type === 'overview') renderPage();
+    try {
+      await API.put('/api/customers/order', { ids: list.map(c => c.id) });
+    } catch (err) {
+      UI.toast('保存顺序失败：' + err.message, 'error');
+      await loadCustomers();
+    }
+  });
 }
 
 function goOverview() {
