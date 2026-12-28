@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Provider "supernet" — SuperNet CDN (https://admin.supernetcdn.com).
+ * Provider "supernet" — displayed as "YY" (https://admin.supernetcdn.com).
  *
  * Docs: "CDN API 文档 v1.0.0" (console → API Key 管理 → 下载 API 文档,
  * /docs/CDN.pdf). Same API family as source1 but under the `/api/v1.0/cdn`

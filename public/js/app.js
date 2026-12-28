@@ -94,7 +94,7 @@ const PROVIDER_LABEL = {
   source2: 'CCDN',
   eo:      'EO',
   esa:     'ESA',
-  supernet: 'SuperNet',
+  supernet: 'YY',
 };
 
 const SCENE_LABEL = {

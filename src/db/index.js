@@ -29,7 +29,7 @@ function init() {
       name            TEXT    NOT NULL UNIQUE,
       contact         TEXT,
       remark          TEXT,
-      -- Provider: 'source1' (built-in CDN) | 'source2' (cdnetworks media-live-vod) | 'eo' (Tencent EdgeOne) | 'esa' (Alibaba Cloud ESA) | 'supernet' (SuperNet CDN)
+      -- Provider: 'source1' (built-in CDN) | 'source2' (cdnetworks media-live-vod) | 'eo' (Tencent EdgeOne) | 'esa' (Alibaba Cloud ESA) | 'supernet' (YY, admin.supernetcdn.com)
       provider        TEXT    NOT NULL DEFAULT 'source1',
       -- Business scenario (business dimension): 'download' | 'vod' | 'cn2'
       -- Defaults to 'download' when not otherwise specified.

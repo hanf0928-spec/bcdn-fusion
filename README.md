@@ -25,7 +25,7 @@ get **Telegram group alerts** when balance drops below threshold.
     `@alicloud/esa20240910`); AccessKey ID → `api_user`, AccessKey Secret →
     `api_key`; scoped by site tag / site ids, traffic from
     `DescribeSiteTimeSeriesData`, domain count from `ListRecords`
-  - `supernet` — SuperNet CDN (`https://admin.supernetcdn.com`,
+  - `supernet` — YY (`https://admin.supernetcdn.com`,
     `/api/v1.0/cdn/domain/domain-statistics`, header `Authorization: <ApiKey>`,
     read-only key is enough); domain count from `/api/v1.0/cdn/domain/list`.
     Docs: console → API Key 管理 → 下载 API 文档
@@ -233,7 +233,7 @@ curl -X POST http://localhost:3000/api/customers/1/sync \
     │       ├── source2.js     # CDNetworks usage2
     │       ├── eo.js          # Tencent Cloud EdgeOne
     │       ├── esa.js         # Alibaba Cloud ESA
-    │       └── supernet.js    # SuperNet CDN /api/v1.0/cdn/...
+    │       └── supernet.js    # YY (supernetcdn) /api/v1.0/cdn/...
     └── scripts/
         ├── init-db.js
         └── seed.js            # demo customers (with the user's API keys)
