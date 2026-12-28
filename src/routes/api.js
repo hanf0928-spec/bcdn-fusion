@@ -1290,7 +1290,7 @@ router.put('/scene-costs/:provider/:scene', (req, res) => {
 // Platform-level monthly plan fee cost (套餐月费成本)
 // =====================================================
 
-const KNOWN_PROVIDERS = ['source1', 'source2', 'eo', 'esa'];
+const KNOWN_PROVIDERS = ['source1', 'source2', 'eo', 'esa', 'supernet'];
 
 router.get('/provider-costs', (req, res) => {
   ok(res, stats.listProviderCosts());

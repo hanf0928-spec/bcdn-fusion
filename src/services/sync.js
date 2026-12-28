@@ -4,7 +4,7 @@
  * Sync service — pull daily traffic for a customer from its upstream
  * provider, then upsert into `usage_records`.
  *
- * Each customer carries a `provider` ('source1' | 'source2' | 'eo' | 'esa')
+ * Each customer carries a `provider` ('source1' | 'source2' | 'eo' | 'esa' | 'supernet')
  * and an `api_key`. We dispatch to the matching driver under ./providers/.
  */
 
@@ -14,12 +14,14 @@ const source1 = require('./providers/source1');
 const source2 = require('./providers/source2');
 const eo      = require('./providers/eo');
 const esa     = require('./providers/esa');
+const supernet = require('./providers/supernet');
 
 const PROVIDERS = {
   source1,
   source2,
   eo,
   esa,
+  supernet,
 };
 
 /** Best-effort parse of `customers.zone_ids` (TEXT, JSON-encoded array). */

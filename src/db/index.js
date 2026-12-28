@@ -29,7 +29,7 @@ function init() {
       name            TEXT    NOT NULL UNIQUE,
       contact         TEXT,
       remark          TEXT,
-      -- Provider: 'source1' (built-in CDN) | 'source2' (cdnetworks media-live-vod) | 'eo' (Tencent EdgeOne) | 'esa' (Alibaba Cloud ESA)
+      -- Provider: 'source1' (built-in CDN) | 'source2' (cdnetworks media-live-vod) | 'eo' (Tencent EdgeOne) | 'esa' (Alibaba Cloud ESA) | 'supernet' (SuperNet CDN)
       provider        TEXT    NOT NULL DEFAULT 'source1',
       -- Business scenario (business dimension): 'download' | 'vod' | 'cn2'
       -- Defaults to 'download' when not otherwise specified.
@@ -390,7 +390,7 @@ function init() {
   const seedProviderCost = db.prepare(`
     INSERT OR IGNORE INTO provider_plan_fees (provider, plan_monthly_fee) VALUES (?, 0)
   `);
-  for (const p of ['source1', 'source2', 'eo', 'esa']) {
+  for (const p of ['source1', 'source2', 'eo', 'esa', 'supernet']) {
     for (const s of ['download', 'vod', 'cn2']) seedSceneCost.run(p, s);
     seedProviderCost.run(p);
   }
